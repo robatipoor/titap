@@ -10,7 +10,8 @@
 
 #include <stdint.h>
 
-class Base32 {
+class Base32
+{
 public:
     /*
      * Decode an RFC 4648 Base32 string into raw bytes.

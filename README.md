@@ -1,4 +1,4 @@
-# DigiSpark ATtiny85 — TOTP Hardware Token (DS3231 + USB HID)
+# titap — DigiSpark ATtiny85 TOTP Hardware Token (DS3231 + USB HID)
 
 A complete, production-grade **PlatformIO** firmware that turns a $2 DigiSpark
 (ATtiny85) into a TOTP token:
@@ -44,25 +44,24 @@ No drivers, no app, no Bluetooth — works on any OS that accepts USB keyboards.
    P2  ─────────────── SCL
    5V  ─────────────── VCC
    GND ─────────────── GND ────────────────┐
-   P5  ────────────────────────────────────┘  (button to GND)
-   P1  → on-board LED (no wiring)
+   P1  ────────────────────────────────────┘  (button to GND)
 ```
 
-> **About pin P5.** P5 is the ATtiny85's `RESET` line. Most DigiSpark boards
-> ship with the `RSTDISBL` fuse already cleared so P5 works as a digital
-> input. If your board resets when the button is pressed, either:
-> - Move the button to a different pin (and update `PIN_BUTTON` in `src/main.cpp`), or
-> - Burn the high fuse to `0x5F` with `avrdude` (disables reset permanently —
->   you then need a high-voltage programmer to reflash).
+> **About P1 and the on-board LED.** The DigiSpark has only six pins:
+> P0/P2 = I²C, P3/P4 = USB, P5 = RESET, leaving **P1** as the only usable
+> GPIO. The button takes P1, so **the on-board LED is disabled by default**
+> (there is no status blinking). If you want the LED back, burn the
+> `RSTDISBL` fuse so P5 becomes a plain GPIO, move the button to P5, and swap
+> `PIN_LED`/`PIN_BUTTON` in `src/main.cpp` (see "Enable the LED" below).
 
 ### ATtiny85 Pin Map
 
 ```
                 ┌─────┐
-        P5 (A0) ─┤1   8├─ VCC
+        P5 (A0) ─┤1   8├─ VCC            ← P5 = RESET (fuse to use as GPIO)
    USB- D4 (P4) ─┤2   7├─ P2 (SCL) ── DS3231
-   USB+ D3 (P3) ─┤3   6├─ P1 (LED)
-           GND  ─┤4   5├─ P0 (SDA) ── DS3231
+   USB+ D3 (P3) ─┤3   6├─ P1 (button)     ← shared with the LED
+            GND  ─┤4   5├─ P0 (SDA) ── DS3231
                 └─────┘
 ```
 
@@ -127,6 +126,10 @@ The LED will blink twice on boot → device is ready.
 
 ### LED Status Cheat-Sheet
 
+**Disabled by default** — the on-board LED is off when the button owns P1.
+The table below applies only after you burn the `RSTDISBL` fuse and swap
+`PIN_LED`/`PIN_BUTTON` in `src/main.cpp` (see "Enable the LED" below).
+
 | Pattern                       | Meaning                                |
 |-------------------------------|----------------------------------------|
 | 2 short blinks at boot        | Ready                                  |
@@ -139,11 +142,30 @@ The LED will blink twice on boot → device is ready.
 | Define                 | Default            | Effect                                |
 |------------------------|--------------------|---------------------------------------|
 | `TOTP_SECRET_BASE32`   | `"JBSWY3DPEHPK3PXP"` | Your TOTP secret                    |
-| `PIN_BUTTON`           | `5`                | Button input pin                      |
-| `PIN_LED`              | `1`                | Status LED pin                        |
+| `PIN_BUTTON`           | `1`                | Button input pin (P1, shares the LED) |
+| `PIN_LED`              | `1`                | LED pin; disabled while it == `PIN_BUTTON` |
 | `DEBOUNCE_MS`          | `50`               | Button debounce window                |
 | `POST_TYPE_COOLDOWN`   | `1500`             | Anti-double-trigger delay after type  |
 | `SEND_ENTER_AFTER`     | `1`                | 1 = press Enter after code; 0 = don't |
+
+### Enable the LED (optional, needs a programmer)
+
+1. Burn the `RSTDISBL` fuse so P5 stops being RESET:
+
+   ```bash
+   avrdude -c usbasp -p attiny85 -U hfuse:w:0x5F:m
+   ```
+
+2. Move the button's wire from P1 to P5, and in `src/main.cpp`:
+
+   ```cpp
+   #define PIN_BUTTON 5
+   #define PIN_LED    1
+   ```
+
+3. Rebuild and reflash. This is fully reversible — write `hfuse` back to
+   `0xDF` with the same programmer to restore the reset pin. Normal USB
+   (micronucleus) uploads keep working either way.
 ---
 
 ## Memory Budget (ATtiny85: 8 KB Flash, 512 B SRAM)

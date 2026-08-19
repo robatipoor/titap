@@ -13,7 +13,8 @@
 
 #include <stdint.h>
 
-class DS3231 {
+class DS3231
+{
 public:
     /* Initialise I2C bus. Call once at boot. */
     void begin();
@@ -21,21 +22,23 @@ public:
     /* Read current date/time from the DS3231.
      * Returns false if the chip does not ACK on the bus. */
     bool getTime(uint16_t &year, uint8_t &month, uint8_t &day,
-                 uint8_t &hour,  uint8_t &minute, uint8_t &second);
+                 uint8_t &hour, uint8_t &minute, uint8_t &second);
 
     /* Compute Unix timestamp (UTC) from the DS3231.
-     * Returns 0 if the chip does not respond — caller MUST treat 0 as
-     * an error (1970-01-01 is not a realistic current time). */
+     * Returns 0 if the chip does not respond, or if the clock is not seeded
+     * (any year before DS3231_MIN_SANE_YEAR = 2024). Both conditions are
+     * conflated — caller MUST treat 0 as "not usable". */
     uint32_t getUnixTime();
 
     /* Set the DS3231 to the given UTC time. Used by the `set_rtc` env. */
     bool setTime(uint16_t year, uint8_t month, uint8_t day,
-                 uint8_t hour,  uint8_t minute, uint8_t second);
+                 uint8_t hour, uint8_t minute, uint8_t second);
 
 private:
     static uint8_t bcdToDec(uint8_t bcd);
     static uint8_t decToBcd(uint8_t dec);
-    static bool isLeapYear(uint16_t y) {
+    static bool isLeapYear(uint16_t y)
+    {
         return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
     }
 };

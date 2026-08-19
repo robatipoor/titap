@@ -7,48 +7,50 @@
  *  - ATtiny85 has only 512 B of SRAM. The textbook SHA-1 implementation
  *    uses an 80×4-byte message schedule (320 B) — too greedy. We use the
  *    standard 16-word sliding-window optimisation: 64 B instead of 320 B.
- *  - The streaming API (init/update/final) lets us hash an HMAC message
- *    block-by-block without buffering it in full.
- *  - `totalLen` is uint32_t, not uint64_t — fine for messages < 4 GiB
- *    and saves 4 bytes of precious SRAM.
+ *  - The SHA-1 state is exposed as a block-at-a-time API: `block()`
+ *    absorbs exactly one 64-byte chunk, `getDigest()` reads the state.
+ *    There is no streaming buffering because the only consumer (TOTP's
+ *    HMAC-SHA1) always processes messages of exactly two blocks.
  */
 #ifndef SHA1_H
 #define SHA1_H
 
 #include <stdint.h>
 
-#define SHA1_HASH_SIZE  20
+#define SHA1_HASH_SIZE 20
 #define SHA1_BLOCK_SIZE 64
 
-class SHA1 {
+class SHA1
+{
 public:
-    SHA1();
-
+    /* Reset state to the SHA-1 IV. */
     void init();
-    void update(const uint8_t *data, uint32_t len);
-    void final(uint8_t *digest);
 
-    /* One-shot convenience wrapper. */
-    static void hash(const uint8_t *data, uint32_t len, uint8_t *out);
+    /* Absorb exactly one 64-byte block into the running state. */
+    void block(const uint8_t *data);
+
+    /* Write the current state as a big-endian 20-byte digest. */
+    void getDigest(uint8_t *digest);
 
 private:
     uint32_t h0, h1, h2, h3, h4;
-    uint8_t  buffer[SHA1_BLOCK_SIZE];
-    uint8_t  bufferLen;
-    uint32_t totalLen;
 
     void processBlock(const uint8_t *block);
 };
 
 /*
- * HMAC-SHA1
- * ---------
- * RFC 2104. The key buffer is reused for ipad and opad to keep RAM usage
- * at SHA1_BLOCK_SIZE (64 B) + 20 B inner digest + 2 SHA1 contexts
- * (~180 B peak stack). Fits comfortably in 512 B SRAM.
+ * HMAC-SHA1 — RFC 2104, specialised for the TOTP message shape.
+ *
+ * Invariants (enforced/guarded in hmac_sha1):
+ *  - key_len <= 64: the only key source is a 32-byte secret buffer.
+ *  - msg_len <= 55: msg || 0x80 || 8-byte length must fit one SHA-1 block.
+ *
+ * The message must be short (msg_len <= 55 B) so that key-pad block +
+ * message + SHA-1 padding fits in exactly two 64-byte blocks. TOTP only
+ * ever hashes an 8-byte counter, so this always holds.
  */
-void hmac_sha1(const uint8_t *key,  uint8_t  key_len,
-               const uint8_t *msg,  uint32_t msg_len,
+void hmac_sha1(const uint8_t *key, uint8_t key_len,
+               const uint8_t *msg, uint32_t msg_len,
                uint8_t *out);
 
 #endif /* SHA1_H */

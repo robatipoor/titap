@@ -14,7 +14,8 @@
 
 #include <stdint.h>
 
-class TOTP {
+class TOTP
+{
 public:
     /*
      * Compute a 6-digit TOTP code.
