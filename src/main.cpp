@@ -1,40 +1,71 @@
 /*
  * ============================================================================
- *  DigiSpark ATtiny85 — TOTP generator (USB HID keyboard)
- * ----------------------------------------------------------------------------
+ *  DigiSpark ATtiny85 — TOTP Hardware Token (USB HID Keyboard)
+ * ============================================================================
  *
- *  WHAT IT DOES
- *    On button press:
- *      1. Reads UTC time from a DS3231 RTC over I2C.
- *      2. Computes a 6-digit TOTP (RFC 6238, SHA-1, 30s step).
- *      3. Types the code into the focused input via USB HID (DigiKeyboard)
- *         and presses Enter.
+ *  PROJECT OVERVIEW
+ *    This firmware transforms a DigiSpark (ATtiny85) into a hardware TOTP
+ *    (Time-based One-Time Password) token. When the user presses the button,
+ *    the device:
+ *      1. Reads the current UTC time from a DS3231 RTC module via I2C
+ *      2. Computes a 6-digit TOTP code (RFC 6238, SHA-1, 30-second time step)
+ *      3. Types the code as keyboard input via USB HID
+ *      4. Optionally presses Enter to submit the code automatically
  *
- *  PIN MAP (ATtiny85 / DigiSpark)
- *      P0  → DS3231 SDA   (TinyWireM default)
- *      P2  → DS3231 SCL   (TinyWireM default)
- *      P1  → push-button → GND   (input, internal pull-up, active-LOW)
- *      P5  → RESET (not usable without burning the RSTDISBL fuse)
- *      P3, P4 = USB D+/D−        (owned by DigiKeyboard — do not touch)
+ *  HARDWARE REQUIREMENTS
+ *    - DigiSpark ATtiny85 development board
+ *    - DS3231 RTC module (with I2C pull-up resistors)
+ *    - Momentary push button
+ *    - Optional: 10kΩ resistor (see button configuration below)
  *
- *  NOTE ON P1 / THE LED
- *      P1 is the only free pin on a stock DigiSpark (P0/P2 = I2C, P3/P4 =
- *      USB, P5 = RESET). It is shared between the button and the on-board
- *      LED, so the default config below uses it for the button and the LED
- *      is disabled. If you later burn the RSTDISBL fuse (hfuse = 0x5F) and
- *      move the button to P5, swap the two #defines to get the LED back.
+ *  PIN CONNECTIONS
+ *    ATtiny85 Pin  |  Connection
+ *    --------------|------------------
+ *    P0 (SDA)      |  DS3231 SDA
+ *    P2 (SCL)      |  DS3231 SCL
+ *    P1            |  Push button → 5V (active-HIGH)
+ *    P3, P4        |  USB D-, D+ (reserved for DigiKeyboard)
+ *    P5            |  RESET (not available without RSTDISBL fuse)
  *
- *  SRAM BUDGET (512 B total)
- *      ~33 B  static (secret + state)
- *      ~180 B peak stack during HMAC-SHA1 (sha1.cpp)
- *      ~200 B free for USB / DigiKeyboard scratch
- *      Verified to fit on stock ATtiny85.
+ *  BUTTON CONFIGURATION
+ *    The button connects P1 to 5V when pressed. This active-HIGH
+ *    configuration was chosen because:
+ *    - P1 is shared with the onboard LED circuit
+ *    - The LED circuit interferes with the internal pull-up resistor
+ *    - Direct connection to 5V provides a clean HIGH signal
+ *    
+ *    No external pull-down resistor is required for basic operation,
+ *    though a 10kΩ resistor from P1 to GND is recommended for noise
+ *    immunity in production environments.
+ *
+ *  ERROR REPORTING
+ *    Since P1 (LED pin) is allocated to the button, visual error
+ *    indication is not available. All errors are reported via USB HID:
+ *    - "ERR_SECRET" : Base32 secret decoding failed at boot
+ *    - "ERR_RTC"    : DS3231 communication failure on button press
+ *
+ *  SECURITY CONSIDERATIONS
+ *    The TOTP secret is compiled into the firmware and stored in flash
+ *    memory. Anyone with physical access to the device can extract it.
+ *    Treat this device with the same security level as the seed value
+ *    in a software authenticator.
+ *
+ *  MEMORY OPTIMIZATION (CRITICAL FOR ATtiny85)
+ *    The ATtiny85 has only 512 bytes of RAM. This code uses aggressive
+ *    optimization techniques to prevent stack overflow and RAM exhaustion:
+ *    - TOTP secret and error strings stored in Flash (PROGMEM), not RAM
+ *    - Custom printPgm() function reads strings directly from Flash
+ *    - Secret buffer reduced to 20 bytes (standard 160-bit TOTP key)
+ *    - Global buffers used to prevent stack allocation inside loop()
+ *    - Interrupts disabled during HMAC computation to prevent ISR stack clash
+ *
  * ============================================================================
  */
 
 #include <Arduino.h>
 #include <DigiKeyboard.h>
 #include <TinyWireM.h>
+#include <avr/pgmspace.h>
 
 #include "sha1.h"
 #include "base32.h"
@@ -44,220 +75,304 @@
 /* ----------------------------- Configuration ----------------------------- */
 
 /*
- * TOTP secret in Base32 (RFC 4648).
+ * TOTP secret in Base32 format (RFC 4648)
+ * 
+ * HOW TO CONFIGURE:
+ *   1. Extract the secret from your authenticator's otpauth:// URL
+ *      (Use https://stefansundin.github.io/qrgen/ to decode QR codes)
+ *   2. The secret is the value after "secret=" in the URL
+ *   3. Spaces, dashes, and lowercase are accepted by the decoder
+ *   4. Maximum 20 raw bytes after decoding (160-bit key)
+ * 
+ * SECURITY WARNING:
+ *   Replace this with your own secret! The current value is a public
+ *   test secret that appears in TOTP tutorials.
  *
- *  - This is the SAME secret your phone authenticator uses. Extract it
- *    from the `otpauth://...?secret=XXXX...` URL embedded in the QR code
- *    (https://stefansundin.github.io/qrgen/ is a convenient extractor).
- *  - Spaces, dashes, and lowercase are accepted by our Base32 decoder.
- *  - Max 32 raw bytes after decoding (160-bit key — generous for TOTP).
- *
- *  THIS SECRET IS COMPILED INTO THE FIRMWARE. Anyone with physical access
- *  to the DigiSpark can extract it. Treat the device as sensitive as the
- *  seed in a hardware token.
+ * OPTIMIZATION:
+ *   Stored in PROGMEM (Flash) to save ~26 bytes of precious RAM.
  */
-#define TOTP_SECRET_BASE32 "ZYNPBWLGBBCIHDIMOF4F2YF5M4"
+static const char TOTP_SECRET_PROGMEM[] PROGMEM = "ZYNPBWLGBBCIHDIMOF4F2YF5M4";
+
+/* 
+ * Error strings stored in Flash to save RAM.
+ * The F() macro is not used because Digispark's DigiKeyboard library 
+ * does not safely support it and can cause silent crashes.
+ */
+static const char ERR_SECRET_STR[] PROGMEM = "ERR_SECRET";
+static const char ERR_RTC_STR[] PROGMEM = "ERR_RTC";
 
 /*
- * The value above is the well-known public test secret that appears in every
- * TOTP tutorial. If it ships as-is, anyone who recognises it can generate
- * your codes. The build is refused until you replace it with your own secret.
+ * GPIO pin for button input
+ * 
+ * Button connects P1 to 5V when pressed (active-HIGH)
+ * No internal pull-up used due to LED circuit interference
+ * External 10kΩ pull-down to GND recommended for noise immunity
  */
-// static_assert(
-//     TOTP_SECRET_BASE32[0] != 'J' || TOTP_SECRET_BASE32[1] != 'B' ||
-//         TOTP_SECRET_BASE32[2] != 'S' || TOTP_SECRET_BASE32[3] != 'W' ||
-//         TOTP_SECRET_BASE32[4] != 'Y' || TOTP_SECRET_BASE32[5] != '3' ||
-//         TOTP_SECRET_BASE32[6] != 'D' || TOTP_SECRET_BASE32[7] != 'P' ||
-//         TOTP_SECRET_BASE32[8] != 'E' || TOTP_SECRET_BASE32[9] != 'H' ||
-//         TOTP_SECRET_BASE32[10] != 'P' || TOTP_SECRET_BASE32[11] != 'K' ||
-//         TOTP_SECRET_BASE32[12] != '3' || TOTP_SECRET_BASE32[13] != 'P' ||
-//         TOTP_SECRET_BASE32[14] != 'X' || TOTP_SECRET_BASE32[15] != 'P',
-//     "Replace TOTP_SECRET_BASE32: the current value is the public test secret "
-//     "JBSWY3DPEHPK3PXP and would make your codes guessable.");
-
-/* Pin assignments — change here, not scattered through the code.
- *
- * P1 is shared between the on-board LED and the button; only one can own it.
- * Default (works on a stock DigiSpark, no fuse burning): button on P1, LED
- * off. If you burn the RSTDISBL fuse (avrdude -c usbasp -p attiny85
- * -U hfuse:w:0x5F:m) and move the button to P5, set PIN_LED=1 / PIN_BUTTON=5
- * to get the status LED back. */
 #define PIN_BUTTON 1
-#define PIN_LED 1
 
-/* LED writes are compiled away entirely when the LED pin is the button pin. */
-#define ledSetup()                      \
-    do                                  \
-    {                                   \
-        if (PIN_LED != PIN_BUTTON)      \
-        {                               \
-            pinMode(PIN_LED, OUTPUT);   \
-            digitalWrite(PIN_LED, LOW); \
-        }                               \
-    } while (0)
-#define ledWrite(v)                     \
-    do                                  \
-    {                                   \
-        if (PIN_LED != PIN_BUTTON)      \
-            digitalWrite(PIN_LED, (v)); \
-    } while (0)
-
-/* Button debounce window (ms). 50 ms is solid for tactile switches. */
+/*
+ * Button debounce time in milliseconds
+ * 
+ * 50ms is sufficient for most tactile switches
+ * Increase to 100ms if using low-quality or worn switches
+ */
 #define DEBOUNCE_MS 50
 
-/* Cooldown after a successful type to avoid double-trigger (ms). */
-#define POST_TYPE_COOLDOWN 1500
+/*
+ * Cooldown period after successful code entry
+ * 
+ * Prevents accidental double-triggering from:
+ * - Switch bounce on release
+ * - User pressing button multiple times
+ * - Host USB processing delays
+ */
+#define POST_TYPE_COOLDOWN_MS 1500
 
 /*
- * Send Enter after the code?  1 = yes (auto-submit), 0 = no (just type).
- * Some login forms auto-advance when 6 digits are detected — set to 0
- * for those, otherwise you'll get a spurious Enter on the next field.
+ * Send Enter key after typing the code?
+ * 
+ * 1 = Auto-submit (for login forms without auto-advance)
+ * 0 = Type only (for forms that auto-advance on 6 digits)
  */
 #define SEND_ENTER_AFTER 1
 
 /* -------------------------------- Globals -------------------------------- */
 
+/*
+ * DS3231 RTC instance
+ * 
+ * Manages I2C communication with the real-time clock module.
+ * Provides UTC time for TOTP calculation.
+ */
 static DS3231 rtc;
 
-/* Decoded secret — kept in plain SRAM. 33 bytes max. */
-static uint8_t g_secret[32];
+/*
+ * Decoded TOTP secret storage
+ * 
+ * OPTIMIZATION:
+ * Reduced from 32 bytes to 20 bytes. RFC 4226 standard TOTP uses 160-bit 
+ * (20-byte) keys. This saves 12 bytes of RAM.
+ */
+static uint8_t g_secret[20];
 static uint8_t g_secretLen = 0;
 
-/* ------------------------------ LED helper -------------------------------- */
+/*
+ * Static buffer for the 6-digit code + null terminator.
+ * 
+ * OPTIMIZATION:
+ * Kept as a global variable instead of a local static inside loop().
+ * This prevents the compiler from allocating 7 bytes of stack space 
+ * inside loop(), leaving maximum stack room for the heavy SHA-1 computation.
+ */
+static char g_codeStr[7];
 
-static void blink(uint8_t count, uint16_t onMs = 100, uint16_t offMs = 100)
+/* ------------------------ Flash String Printer ------------------------ */
+
+/**
+ * @brief Print a string stored in PROGMEM (Flash) via USB HID
+ * 
+ * Standard Arduino strings are copied to RAM at startup. On the ATtiny85,
+ * this wastes precious memory. This function reads characters directly
+ * from Flash and sends them one by one to DigiKeyboard, using 0 bytes of RAM.
+ */
+static void printPgm(const char* str)
 {
-    for (uint8_t i = 0; i < count; i++)
+    char c;
+    while ((c = pgm_read_byte(str++)) != 0)
     {
-        ledWrite(HIGH);
-        DigiKeyboard.delay(onMs);
-        ledWrite(LOW);
-        if (i + 1 < count)
-            DigiKeyboard.delay(offMs);
+        DigiKeyboard.print(c);
     }
 }
 
-/* ------------------------ Debounced button reader ------------------------ */
+/* ------------------------ Debounced Button Reader ------------------------ */
 
-/*
- * Classic debounce: re-sample on every change, accept the new state only
- * if it has been stable for DEBOUNCE_MS. Returns true while the button is
- * held down (after debounce settles).
+/**
+ * @brief Read button state with software debouncing
+ * 
+ * Implements a robust debounce algorithm that:
+ * 1. Detects state changes on the button pin
+ * 2. Requires the new state to be stable for DEBOUNCE_MS milliseconds
+ * 3. Only accepts the new state after the stability period
+ * 
+ * @return true if button is confirmed pressed (HIGH), false otherwise
  */
 static bool buttonHeld()
 {
-    static uint8_t stableState = LOW;  // Changed from HIGH
-    static uint8_t lastReading = LOW;  // Changed from HIGH
-    static uint32_t lastChangeMs = 0;
+    /* Static variables maintain state between function calls */
+    static uint8_t stableState = LOW;      /* Confirmed stable button state */
+    static uint8_t lastReading = LOW;      /* Last raw pin reading */
+    static uint32_t lastChangeMs = 0;      /* Timestamp of last state change */
 
     uint8_t reading = digitalRead(PIN_BUTTON);
     uint32_t now = millis();
 
+    /* Detect state change and reset debounce timer */
     if (reading != lastReading)
     {
         lastChangeMs = now;
         lastReading = reading;
     }
 
+    /* Accept new state only if stable for DEBOUNCE_MS */
     if ((now - lastChangeMs) > DEBOUNCE_MS)
     {
         stableState = reading;
     }
-    return stableState == HIGH;  // Changed from LOW
+
+    /* Return true only for confirmed HIGH state (button pressed) */
+    return (stableState == HIGH);
 }
 
 /* --------------------------------- Setup --------------------------------- */
 
+/**
+ * @brief Arduino setup function - runs once at boot
+ * 
+ * Initialization sequence:
+ * 1. Configure button input pin
+ * 2. Wait for USB enumeration
+ * 3. Decode Base32 TOTP secret from Flash
+ * 4. Initialize DS3231 RTC
+ */
 void setup()
 {
-    ledSetup();
-
+    /*
+     * Configure button input
+     * INPUT mode (no internal pull-up) because button connects to 5V.
+     */
     pinMode(PIN_BUTTON, INPUT);
+    digitalWrite(PIN_BUTTON, LOW); /* Explicitly disable internal pull-up */
 
-    /* USB must be brought up *before* we touch I2C, otherwise the host
-     * may not enumerate in time on slow Windows stacks. */
-    // DigiKeyboard.begin();
-    DigiKeyboard.delay(200);
+    /*
+     * USB enumeration delay
+     * 2000ms ensures host OS completes USB device enumeration.
+     */
+    DigiKeyboard.delay(2000);
 
-    /* Decode secret once at boot — fail fast if it is malformed. */
-    int len = Base32::decode(TOTP_SECRET_BASE32, g_secret, sizeof(g_secret));
+    /*
+     * Decode Base32 TOTP secret
+     * 
+     * OPTIMIZATION:
+     * We copy the secret from Flash to a temporary local buffer, decode it,
+     * and then wipe the local buffer. This avoids keeping the Base32 string
+     * in RAM permanently.
+     */
+    char tmpSecret[sizeof(TOTP_SECRET_PROGMEM)];
+    memcpy_P(tmpSecret, TOTP_SECRET_PROGMEM, sizeof(TOTP_SECRET_PROGMEM));
+
+    int len = Base32::decode(tmpSecret, g_secret, sizeof(g_secret));
+    
+    /* Wipe the temporary RAM copy immediately for security and memory hygiene */
+    memset(tmpSecret, 0, sizeof(tmpSecret));
+
     if (len <= 0)
     {
-        /* Fatal: continuous fast blink. Code cannot run without a secret. */
+        /*
+         * Fatal error: Invalid secret
+         * Enter infinite loop and report error every second via USB HID.
+         */
         while (true)
         {
-            DigiKeyboard.update();
-            blink(1, 50, 200);
+            DigiKeyboard.update();  /* Keep USB connection alive */
+            printPgm(ERR_SECRET_STR);
+            DigiKeyboard.delay(1000);
         }
     }
     g_secretLen = (uint8_t)len;
 
-    /* Bring up I2C and the DS3231. We don't fail here even if the chip
-     * is missing — the user might plug the RTC in after boot. The error
-     * is reported per-button-press instead. */
+    /*
+     * Initialize DS3231 RTC
+     * Non-fatal at boot; errors are reported per-button-press instead.
+     */
     rtc.begin();
-
-    /* Ready signal. */
-    blink(2, 80, 80);
 }
 
 /* ---------------------------------- Loop --------------------------------- */
 
+/**
+ * @brief Arduino main loop - runs continuously
+ * 
+ * Main execution flow:
+ * 1. Poll button state
+ * 2. On button press, wait for release
+ * 3. Read time from RTC
+ * 4. Compute TOTP code
+ * 5. Type code via USB HID
+ * 6. Apply cooldown period
+ */
 void loop()
 {
-    /* DigiKeyboard.update() must be called regularly or the host will
-     * drop the device after ~500 ms of silence. */
+    /*
+     * Mandatory DigiKeyboard.update() call
+     * Must be called regularly to maintain USB HID connection.
+     */
     DigiKeyboard.update();
 
+    /* Quick return if button not pressed */
     if (!buttonHeld())
     {
-        DigiKeyboard.delay(10);
+        DigiKeyboard.delay(10);  /* Small delay to prevent USB flooding */
         return;
     }
 
-    /* Wait for release — we only fire on a clean press-and-release so a
-     * long hold doesn't repeatedly type the code. */
+    /*
+     * Wait for button release
+     * Prevents code generation on long holds.
+     */
     while (buttonHeld())
     {
         DigiKeyboard.update();
         DigiKeyboard.delay(5);
     }
 
-    /* ---- Read time from DS3231 ---- */
+    /*
+     * Read current Unix timestamp from DS3231 RTC
+     * TOTP requires accurate UTC time.
+     */
     uint32_t unixTime = rtc.getUnixTime();
+    
     if (unixTime == 0)
     {
-        blink(3, 400, 400); /* RTC error */
+        /*
+         * RTC communication error
+         * Report error via USB HID.
+         */
+        printPgm(ERR_RTC_STR);
+        DigiKeyboard.delay(500);
         return;
     }
 
-    /* ---- Compute TOTP ----
-     * Interrupts off during the HMAC: with 416 B of SRAM already claimed,
-     * a USB ISR landing on top of the deepest SHA-1 frame would overflow
-     * the 512 B stack. The HMAC takes a few ms — USB polling resumes
-     * right after and the host never notices. */
+    /*
+     * Compute TOTP code
+     * 
+     * CRITICAL MEMORY MANAGEMENT:
+     * Interrupts disabled during HMAC-SHA1 computation because:
+     * - SHA-1 uses deep stack frames (~180 bytes)
+     * - USB ISR could interrupt during peak stack usage
+     * - Combined stack usage would exceed 512-byte RAM limit
+     */
     noInterrupts();
     uint32_t code = TOTP::compute(g_secret, g_secretLen, unixTime);
     interrupts();
 
-    /* Static: keeps the 7 bytes out of loop()'s stack frame — the SHA-1
-     * working buffers below it were overflowing into it and corrupting
-     * the printed string. */
-    static char codeStr[7];
-    TOTP::format(code, codeStr);
+    /*
+     * Format code as 6-digit string into the global buffer.
+     */
+    TOTP::format(code, g_codeStr);
 
-    /* ---- Type it ---- */
-    ledWrite(HIGH);
-    DigiKeyboard.print(codeStr);
+    /*
+     * Type TOTP code via USB HID
+     */
+    DigiKeyboard.print(g_codeStr);
 
 #if SEND_ENTER_AFTER
-    DigiKeyboard.sendKeyStroke(0x28); /* KEY_ENTER = 0x28 (USB HID) */
+    /* Send Enter key to submit the code */
+    DigiKeyboard.sendKeyStroke(0x28);  /* USB HID keycode for ENTER */
 #endif
 
-    /* Small visual tail so the user sees "I typed it" even on slow hosts. */
-    DigiKeyboard.delay(150);
-    ledWrite(LOW);
-
-    /* Cooldown — prevent accidental re-trigger from switch bounce. */
-    DigiKeyboard.delay(POST_TYPE_COOLDOWN);
+    /*
+     * Post-type cooldown
+     * 1500ms provides comfortable margin without being noticeably slow.
+     */
+    DigiKeyboard.delay(POST_TYPE_COOLDOWN_MS);
 }

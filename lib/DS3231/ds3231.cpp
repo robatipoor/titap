@@ -1,145 +1,115 @@
 /*
- * ds3231.cpp — DS3231 RTC driver (TinyWireM backend).
- *
- * Register map (DS3231 datasheet §8):
- *   0x00 seconds (bit 7 = CH, always 0 on DS3231 — battery-backed)
- *   0x01 minutes
- *   0x02 hours   (bit 6 = 12-hour flag; bit 5 = PM in 12-hour mode)
- *   0x03 day-of-week (1..7, we ignore this)
- *   0x04 date (1..31)
- *   0x05 month   (bit 7 = century, treated as 19xx/20xx boundary by lib)
- *   0x06 year    (00..99 → 2000..2099 for our purposes)
- *
- * We always write 24-hour mode in setTime(); for safety, getTime() also
- * parses 12-hour mode in case the chip was previously set by another tool.
- *
- * Unix timestamp conversion:
- *   - Days since epoch computed by walking years (1970..year-1) and
- *     months (Jan..month-1), adding leap days where applicable.
- *   - uint32_t overflow happens in 2106 — fine for this device.
+ * ============================================================================
+ *  ds3231.cpp — Lightweight DS3231 driver implementation
+ * ============================================================================
  */
+
 #include "ds3231.h"
 #include <TinyWireM.h>
 
-#define DS3231_I2C_ADDR 0x68
+#define DS3231_ADDR 0x68
 
-/* getUnixTime() returns 0 for any year before this: a freshly shipped chip
- * defaults to 2000, and an unseeded clock is just as unusable as a missing
- * one for TOTP purposes. */
-#define DS3231_MIN_SANE_YEAR 2024
+#ifndef I2C_WRITE
+#define I2C_WRITE(x) TinyWireM.write(x)
+#endif
+#ifndef I2C_READ
+#define I2C_READ() TinyWireM.read()
+#endif
 
-uint8_t DS3231::bcdToDec(uint8_t bcd)
-{
-    return ((bcd >> 4) * 10) + (bcd & 0x0F);
-}
-
-uint8_t DS3231::decToBcd(uint8_t dec)
-{
-    return ((dec / 10) << 4) | (dec % 10);
-}
-
-void DS3231::begin()
-{
+void DS3231::begin() {
     TinyWireM.begin();
-}
-
-bool DS3231::getTime(uint16_t &year, uint8_t &month, uint8_t &day,
-                     uint8_t &hour, uint8_t &minute, uint8_t &second)
-{
-    TinyWireM.beginTransmission(DS3231_I2C_ADDR);
-    TinyWireM.write((uint8_t)0x00); /* Set register pointer to seconds. */
-    if (TinyWireM.endTransmission() != 0)
-        return false;
-
-    TinyWireM.requestFrom((uint8_t)DS3231_I2C_ADDR, (uint8_t)7);
-    if (TinyWireM.available() < 7)
-        return false;
-
-    second = bcdToDec(TinyWireM.read() & 0x7F);
-    minute = bcdToDec(TinyWireM.read());
-
-    uint8_t hourReg = TinyWireM.read();
-    if (hourReg & 0x40)
-    {
-        /* 12-hour mode — normalise to 24-hour. */
-        hour = bcdToDec(hourReg & 0x1F);
-        bool pm = (hourReg & 0x20) != 0;
-        if (hour == 12)
-            hour = 0; /* 12 AM → 0 */
-        if (pm)
-            hour += 12; /* PM add 12 (12 PM → 12) */
-    }
-    else
-    {
-        hour = bcdToDec(hourReg & 0x3F);
-    }
-
-    (void)TinyWireM.read(); /* day-of-week, ignored */
-    day = bcdToDec(TinyWireM.read());
-    uint8_t monthReg = TinyWireM.read();
-    month = bcdToDec(monthReg & 0x1F); /* century bit ignored */
-    year = 2000 + bcdToDec(TinyWireM.read());
-
-    return true;
-}
-
-uint32_t DS3231::getUnixTime()
-{
-    uint16_t year;
-    uint8_t month, day, hour, minute, second;
-    if (!getTime(year, month, day, hour, minute, second))
-        return 0;
-
-    /* Sanity-check: a real date should be at least DS3231_MIN_SANE_YEAR.
-     * (This conflates "chip missing / I2C error" with "clock not seeded" —
-     * both return 0, and the caller treats 0 as "not usable".) */
-    if (year < DS3231_MIN_SANE_YEAR)
-        return 0;
-
-    uint32_t days = 0;
-
-    /* Whole years from 1970 to year-1. */
-    for (uint16_t y = 1970; y < year; y++)
-    {
-        days += isLeapYear(y) ? 366 : 365;
-    }
-
-    /* Whole months in the current year, up to (month-1). */
-    static const uint8_t daysInMonth[12] = {
-        31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    for (uint8_t m = 1; m < month; m++)
-    {
-        days += daysInMonth[m - 1];
-        if (m == 2 && isLeapYear(year))
-            days += 1;
-    }
-
-    /* Days in current month (date-1, because 1970-01-01 == day 0). */
-    days += (day - 1);
-
-    return days * 86400UL + (uint32_t)hour * 3600UL + (uint32_t)minute * 60UL + (uint32_t)second;
+    
+    /* Clear the Oscillator Stop Flag (OSF) in status register 0x0F.
+     * This ensures the RTC time is considered valid and running. */
+    TinyWireM.beginTransmission(DS3231_ADDR);
+    I2C_WRITE(0x0F);
+    I2C_WRITE(0x00);
+    TinyWireM.endTransmission();
 }
 
 bool DS3231::setTime(uint16_t year, uint8_t month, uint8_t day,
-                     uint8_t hour, uint8_t minute, uint8_t second)
-{
-    TinyWireM.beginTransmission(DS3231_I2C_ADDR);
-    TinyWireM.write((uint8_t)0x00);
-    TinyWireM.write(decToBcd(second));
-    TinyWireM.write(decToBcd(minute));
-    TinyWireM.write(decToBcd(hour)); /* 24-hour mode (bit 6 = 0) */
-    TinyWireM.write((uint8_t)1);     /* day-of-week, arbitrary */
-    TinyWireM.write(decToBcd(day));
-    TinyWireM.write(decToBcd(month)); /* century bit 0 → 20xx */
-    TinyWireM.write(decToBcd((uint8_t)(year - 2000)));
-    if (TinyWireM.endTransmission() != 0)
-        return false;
-
-    /* The DS3231 latches timekeeping registers at the 1 Hz tick, so a burst
-     * write crossing that boundary can leave the seconds field skewed by one.
-     * Rewriting the seconds register after the burst latches the final value. */
-    TinyWireM.beginTransmission(DS3231_I2C_ADDR);
-    TinyWireM.write((uint8_t)0x00);
-    TinyWireM.write(decToBcd(second));
+                     uint8_t hour, uint8_t minute, uint8_t second) {
+    TinyWireM.beginTransmission(DS3231_ADDR);
+    I2C_WRITE(0x00); /* Start at seconds register */
+    
+    I2C_WRITE(dec2bcd(second) & 0x7F);
+    I2C_WRITE(dec2bcd(minute) & 0x7F);
+    I2C_WRITE(dec2bcd(hour) & 0x3F); /* 24-hour mode */
+    I2C_WRITE(0x01);                 /* Day of week (dummy value) */
+    I2C_WRITE(dec2bcd(day) & 0x3F);
+    I2C_WRITE(dec2bcd(month) & 0x1F);
+    I2C_WRITE(dec2bcd((uint8_t)(year - 2000)));
+    
     return TinyWireM.endTransmission() == 0;
+}
+
+bool DS3231::getTime(uint16_t &year, uint8_t &month, uint8_t &day,
+                     uint8_t &hour, uint8_t &minute, uint8_t &second) {
+    TinyWireM.beginTransmission(DS3231_ADDR);
+    I2C_WRITE(0x00);
+    if (TinyWireM.endTransmission() != 0) return false;
+
+    TinyWireM.requestFrom(DS3231_ADDR, (uint8_t)7);
+    if (TinyWireM.available() < 7) return false;
+
+    second = bcd2dec(I2C_READ() & 0x7F);
+    minute = bcd2dec(I2C_READ() & 0x7F);
+    hour   = bcd2dec(I2C_READ() & 0x3F);
+    I2C_READ(); /* Discard day of week */
+    day   = bcd2dec(I2C_READ() & 0x3F);
+    month = bcd2dec(I2C_READ() & 0x1F);
+    year  = 2000 + bcd2dec(I2C_READ());
+    
+    return true;
+}
+
+uint32_t DS3231::getUnixTime() {
+    uint16_t year;
+    uint8_t month, day, hour, minute, second;
+    
+    if (!getTime(year, month, day, hour, minute, second)) {
+        return 0; /* Return 0 on I2C failure */
+    }
+    
+    /* Sanity check to prevent crashes if RTC returns garbage data */
+    if (month < 1 || month > 12 || day < 1 || day > 31 || 
+        hour > 23 || minute > 59 || second > 59) {
+        return 0; 
+    }
+    
+    return dateTimeToUnix(year, month, day, hour, minute, second);
+}
+
+uint8_t DS3231::dec2bcd(uint8_t v) {
+    return ((v / 10) << 4) | (v % 10);
+}
+
+uint8_t DS3231::bcd2dec(uint8_t v) {
+    return ((v >> 4) * 10) + (v & 0x0F);
+}
+
+bool DS3231::isLeapYear(uint16_t y) {
+    return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+}
+
+uint32_t DS3231::dateTimeToUnix(uint16_t year, uint8_t month, uint8_t day,
+                                uint8_t hour, uint8_t minute, uint8_t second) {
+    /* Days from 1970-01-01 to 2000-01-01 is exactly 10957 days */
+    uint32_t days = 10957; 
+    
+    for (uint16_t y = 2000; y < year; y++) {
+        days += isLeapYear(y) ? 366 : 365;
+    }
+    
+    static const uint16_t daysBeforeMonth[] = {
+        0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
+    };
+    
+    days += daysBeforeMonth[month - 1];
+    if (month > 2 && isLeapYear(year)) {
+        days += 1;
+    }
+    days += day - 1;
+    
+    return (days * 86400UL) + (hour * 3600UL) + (minute * 60UL) + second;
 }

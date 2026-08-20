@@ -1,62 +1,208 @@
 /*
  * ============================================================================
- *  set_rtc — one-time DS3231 time-setter for the TOTP DigiSpark
+ *  set_rtc — DS3231 time-setter with DigiKeyboard debug output
  * ----------------------------------------------------------------------------
+ *  Button wiring expected by this version:
  *
- *  WHY THIS EXISTS
- *    The DS3231 ships with the clock stopped (or wrong). The main TOTP
- *    firmware only reads the chip — it never writes — so we need a
- *    separate one-shot sketch to seed it.
+ *      P1 ---- Button ---- VCC
+ *      P1 ---- 10k resistor ---- GND   (recommended pull-down)
  *
- *  HOW IT WORKS
- *    Uses the C preprocessor macros __DATE__ and __TIME__, which expand
- *    to the moment the file was compiled. We then subtract your timezone
- *    offset to get UTC, and write it to the DS3231.
+ *  Debug output is typed as a USB keyboard.
+ *  Open a blank text editor before uploading/running this sketch.
  *
- *  USAGE
- *    1. Edit TIMEZONE_OFFSET_HOURS below to your current UTC offset
- *       (e.g. Tehran = +3.5, London = +0, New York = -5 in winter).
- *       IMPORTANT: also account for DST if your country observes it.
- *    2. Build & upload THIS env:   pio run -e set_rtc -t upload
- *    3. Watch the LED:
- *         solid ON  → DS3231 set successfully.
- *         fast blink → I2C error, check wiring.
- *    4. Re-flash the main firmware:  pio run -e digispark-tiny -t upload
- *
- *  CAVEAT
- *    __DATE__/__TIME__ are evaluated at COMPILE time. The upload itself
- *    takes a few seconds, so the chip will be a little behind. For TOTP
- *    that's fine — anything within ±30 s of true UTC produces the same
- *    code. If you need sub-second accuracy, set the chip from an NTP-
- *    synced Arduino instead.
+ *  LED is not used.
  * ============================================================================
  */
 
 #include <Arduino.h>
-#include <TinyWireM.h>
+#include <DigiKeyboard.h>
+#include <string.h>
+#include <stdlib.h>
+
+/* Include our standalone DS3231 driver class */
 #include "ds3231.h"
 
-/* Set to your UTC offset right now. Half-hour offsets (e.g. +3.5) are OK.
- * The code SUBTRACTS this from local compile time to get UTC. */
-#define TIMEZONE_OFFSET_HOURS 3.5
+/* ----------------------------------------------------------------------------
+ * Set this to the UTC offset of the BUILD MACHINE in whole minutes.
+ *
+ * Tehran / Iran standard time: +03:30 -> (3 * 60 + 30)
+ * UTC:                         0
+ * India:                       (5 * 60 + 30)
+ * New York winter:             -(5 * 60)
+ * --------------------------------------------------------------------------*/
+#define TIMEZONE_OFFSET_MINUTES (3 * 60 + 30)
 
-/* If 0, only read back the time without writing (sanity check). */
+/* Optional correction in seconds.
+ * 0 is safest.
+ * If your compile/upload is always, for example, 10 seconds late, use 10.
+ */
+#define EXTRA_SECONDS 0
+
+/* Set to 0 if you only want to test reading without writing. */
 #define ACTUALLY_WRITE_TIME 1
 
-#define PIN_LED 1
+/* Set to 0 if readback falsely fails but RTC time is written correctly. */
+#define VERIFY_READBACK 1
 
-static DS3231 rtc;
+/* Fixed delay before debug typing.
+ * This gives you time to focus the text editor.
+ * The RTC is already set before this delay.
+ */
+#define FIXED_DELAY_BEFORE_DEBUG_MS 3000
 
-/* Parse __DATE__ which is "Mmm dd yyyy" (day is space-padded). */
+/* Wait for P1 button before typing debug output.
+ * The RTC is already set before this wait.
+ *
+ * 10000 = wait up to 10 seconds.
+ * 0     = do not wait for button.
+ */
+#define WAIT_FOR_P1_BUTTON_TIMEOUT_MS 10000
+
+#define BUTTON_PIN 1
+
+/* Your button connects P1 to VCC, so pressed = HIGH. */
+#define BUTTON_PRESSED HIGH
+
+/* Small delay between typed characters.
+ * If characters are missing, increase this.
+ * If output is too slow, set to 0.
+ */
+#define DEBUG_CHAR_DELAY_MS 5
+
+#if DEBUG_CHAR_DELAY_MS > 0
+#define DBG_DELAY(ms) DigiKeyboard.delay(ms)
+#else
+#define DBG_DELAY(ms)
+#endif
+
+/* ----------------------------------------------------------------------------
+ * Debug keyboard helpers
+ * -------------------------------------------------------------------------*/
+
+static void printChar(char c)
+{
+    char tmp[2] = {c, '\0'};
+    DigiKeyboard.print(tmp);
+    DBG_DELAY(DEBUG_CHAR_DELAY_MS);
+}
+
+static void printStr(const char *s)
+{
+    while (*s)
+    {
+        printChar(*s);
+        s++;
+    }
+}
+
+static void printNum(int32_t v)
+{
+    uint32_t u;
+
+    if (v < 0)
+    {
+        printChar('-');
+        /* Safe for INT32_MIN. */
+        u = (uint32_t)(-(v + 1));
+        u++;
+    }
+    else
+    {
+        u = (uint32_t)v;
+    }
+
+    if (u == 0)
+    {
+        printChar('0');
+        return;
+    }
+
+    char buf[10];
+    uint8_t n = 0;
+
+    while (u > 0)
+    {
+        buf[n++] = (char)('0' + (u % 10));
+        u /= 10;
+    }
+
+    while (n > 0)
+    {
+        printChar(buf[--n]);
+    }
+}
+
+static void print2(uint8_t v)
+{
+    printChar((char)('0' + (v / 10)));
+    printChar((char)('0' + (v % 10)));
+}
+
+static void printDateTime(
+    const char *label,
+    uint16_t year,
+    uint8_t month,
+    uint8_t day,
+    uint8_t hour,
+    uint8_t minute,
+    uint8_t second)
+{
+    printStr(label);
+
+    printNum((int32_t)year);
+    printChar('-');
+    print2(month);
+    printChar('-');
+    print2(day);
+    printChar(' ');
+
+    print2(hour);
+    printChar(':');
+    print2(minute);
+    printChar(':');
+    print2(second);
+    printChar('\n');
+
+    DigiKeyboard.delay(100);
+}
+
+/* ----------------------------------------------------------------------------
+ * Date/time parsing and calendar helpers
+ * -------------------------------------------------------------------------*/
+
+static bool asciiDigit(char c)
+{
+    return c >= '0' && c <= '9';
+}
+
+static uint8_t daysInMonth(uint16_t y, uint8_t m)
+{
+    static const uint8_t dim[12] = {
+        31, 28, 31, 30, 31, 30,
+        31, 31, 30, 31, 30, 31
+    };
+
+    if (m < 1 || m > 12)
+        return 0;
+
+    if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0))
+        return 29;
+
+    return dim[m - 1];
+}
+
 static bool parseDate(const char *s, uint16_t &year, uint8_t &month, uint8_t &day)
 {
-    static const char *months[] = {
+    static const char * const months[] = {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    if (strlen(s) < 11)
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    };
+
+    if (!s || strlen(s) < 11 || strchr(s, '?') != 0)
         return false;
 
     char mon[4] = {s[0], s[1], s[2], 0};
+
     month = 0;
     for (uint8_t i = 0; i < 12; i++)
     {
@@ -66,132 +212,350 @@ static bool parseDate(const char *s, uint16_t &year, uint8_t &month, uint8_t &da
             break;
         }
     }
+
     if (month == 0)
         return false;
 
-    /* Day: skip 4 chars ("Mmm "), then atoi handles the space-padding. */
     day = (uint8_t)atoi(s + 4);
     year = (uint16_t)atoi(s + 7);
-    return year >= 2000 && year <= 2099 && day >= 1 && day <= 31;
+
+    if (year < 2000 || year > 2099)
+        return false;
+
+    uint8_t maxDay = daysInMonth(year, month);
+    if (day < 1 || day > maxDay)
+        return false;
+
+    return true;
 }
 
-/* Parse __TIME__ which is "HH:MM:SS". */
 static bool parseTime(const char *s, uint8_t &h, uint8_t &m, uint8_t &sec)
 {
-    if (strlen(s) < 8)
+    if (!s || strlen(s) < 8 || strchr(s, '?') != 0)
         return false;
+
+    if (!asciiDigit(s[0]) || !asciiDigit(s[1]) || s[2] != ':' ||
+        !asciiDigit(s[3]) || !asciiDigit(s[4]) || s[5] != ':' ||
+        !asciiDigit(s[6]) || !asciiDigit(s[7]))
+    {
+        return false;
+    }
+
     h = (uint8_t)atoi(s);
     m = (uint8_t)atoi(s + 3);
     sec = (uint8_t)atoi(s + 6);
+
     return h < 24 && m < 60 && sec < 60;
 }
 
-/* Days in a month, leap-year aware — used to normalise the date when the
- * timezone offset rolls the clock across a month boundary. */
-static uint8_t daysInMonth(uint16_t y, uint8_t m)
+static void previousDay(uint16_t &y, uint8_t &m, uint8_t &d)
 {
-    static const uint8_t dim[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0))
-        return 29;
-    return dim[m - 1];
+    if (d > 1)
+    {
+        d--;
+        return;
+    }
+
+    if (m == 1)
+    {
+        m = 12;
+        y--;
+    }
+    else
+    {
+        m--;
+    }
+
+    d = daysInMonth(y, m);
+}
+
+static void nextDay(uint16_t &y, uint8_t &m, uint8_t &d)
+{
+    if (d < daysInMonth(y, m))
+    {
+        d++;
+        return;
+    }
+
+    d = 1;
+
+    if (m == 12)
+    {
+        m = 1;
+        y++;
+    }
+    else
+    {
+        m++;
+    }
+}
+
+/* ----------------------------------------------------------------------------
+ * DS3231 Object
+ * -------------------------------------------------------------------------*/
+static DS3231 rtc;
+
+/* ----------------------------------------------------------------------------
+ * Wait before typing debug output.
+ *
+ * The RTC has already been set before this function.
+ * This wait only helps you focus the text editor.
+ * -------------------------------------------------------------------------*/
+
+static void waitBeforeDebugOutput()
+{
+#if FIXED_DELAY_BEFORE_DEBUG_MS > 0
+    DigiKeyboard.delay(FIXED_DELAY_BEFORE_DEBUG_MS);
+#endif
+
+#if WAIT_FOR_P1_BUTTON_TIMEOUT_MS > 0
+
+    /*
+     * Button is connected from P1 to VCC.
+     * Use INPUT and disable pull-up.
+     *
+     * Strongly recommended:
+     *   external 10k pull-down resistor from P1 to GND.
+     */
+    pinMode(BUTTON_PIN, INPUT);
+    digitalWrite(BUTTON_PIN, LOW);
+
+    uint16_t maxLoops = WAIT_FOR_P1_BUTTON_TIMEOUT_MS / 10;
+
+    for (uint16_t i = 0; i < maxLoops; i++)
+    {
+        if (digitalRead(BUTTON_PIN) == BUTTON_PRESSED)
+        {
+            /*
+             * Debounce:
+             * require several consecutive HIGH readings.
+             */
+            uint8_t stable = 0;
+
+            for (uint8_t j = 0; j < 5; j++)
+            {
+                DigiKeyboard.delay(5);
+
+                if (digitalRead(BUTTON_PIN) == BUTTON_PRESSED)
+                    stable++;
+            }
+
+            if (stable >= 4)
+                break;
+        }
+
+        DigiKeyboard.delay(10);
+    }
+
+    /* Small settle delay. */
+    DigiKeyboard.delay(200);
+
+#endif
 }
 
 void setup()
 {
-    pinMode(PIN_LED, OUTPUT);
-    digitalWrite(PIN_LED, LOW);
+    uint16_t compileYear = 0;
+    uint8_t compileMonth = 1;
+    uint8_t compileDay = 1;
+    uint8_t compileHour = 0;
+    uint8_t compileMinute = 0;
+    uint8_t compileSecond = 0;
 
-    TinyWireM.begin();
+    uint16_t year = 0;
+    uint8_t month = 1;
+    uint8_t day = 1;
+    uint8_t hour = 0;
+    uint8_t minute = 0;
+    uint8_t second = 0;
+
+    uint16_t readYear = 0;
+    uint8_t readMonth = 1;
+    uint8_t readDay = 1;
+    uint8_t readHour = 0;
+    uint8_t readMinute = 0;
+    uint8_t readSecond = 0;
+
+    bool parseOk = false;
+    bool prepOk = false;
+    bool writeOk = false;
+    bool readOk = false;
+
+    /*
+     * Error codes:
+     *   0 = OK
+     *   1 = parse __DATE__/__TIME__ failed
+     *   2 = DS3231 write failed
+     *   3 = DS3231 read failed
+     */
+    uint8_t error = 0;
+
+    /* 
+     * Initialize I2C and clear the DS3231 oscillator stop flag.
+     * This replaces the old TinyWireM.begin() and ds3231Prepare() calls.
+     */
     rtc.begin();
+    prepOk = true;
 
-    uint16_t year;
-    uint8_t month, day, hour, minute, second;
+    parseOk =
+        parseDate(__DATE__, compileYear, compileMonth, compileDay) &&
+        parseTime(__TIME__, compileHour, compileMinute, compileSecond);
 
-    if (!parseDate(__DATE__, year, month, day) ||
-        !parseTime(__TIME__, hour, minute, second))
+    if (parseOk)
     {
-        /* Should never happen — blink forever. */
-        while (true)
-        {
-            digitalWrite(PIN_LED, HIGH);
-            delay(100);
-            digitalWrite(PIN_LED, LOW);
-            delay(100);
-        }
-    }
+        year = compileYear;
+        month = compileMonth;
+        day = compileDay;
+        hour = compileHour;
+        minute = compileMinute;
+        second = compileSecond;
 
-    /* Convert local → UTC by subtracting the offset (in minutes). */
-    int32_t totalMinutes = (int32_t)hour * 60 + minute - (int32_t)(TIMEZONE_OFFSET_HOURS * 60.0);
+        int32_t totalSeconds =
+            ((int32_t)hour * 3600L) +
+            ((int32_t)minute * 60L) +
+            (int32_t)second;
 
-    /* Roll the date forward/back by whole days with correct month arithmetic,
-     * so the DS3231 always receives a valid calendar date. */
-    while (totalMinutes < 0)
-    {
-        totalMinutes += 1440;
-        if (day > 1)
+        totalSeconds += EXTRA_SECONDS;
+
+        /* Convert local compile time to UTC. */
+        totalSeconds -= ((int32_t)(TIMEZONE_OFFSET_MINUTES)) * 60L;
+
+        while (totalSeconds < 0)
         {
-            day--;
+            totalSeconds += 86400L;
+            previousDay(year, month, day);
         }
-        else
+
+        while (totalSeconds >= 86400L)
         {
-            if (month == 1)
-            {
-                month = 12;
-                year--;
-            }
-            else
-                month--;
-            day = daysInMonth(year, month);
+            totalSeconds -= 86400L;
+            nextDay(year, month, day);
         }
-    }
-    while (totalMinutes >= 1440)
-    {
-        totalMinutes -= 1440;
-        if (day < daysInMonth(year, month))
-        {
-            day++;
-        }
-        else
-        {
-            day = 1;
-            if (month == 12)
-            {
-                month = 1;
-                year++;
-            }
-            else
-                month++;
-        }
-    }
-    hour = (uint8_t)(totalMinutes / 60);
-    minute = (uint8_t)(totalMinutes % 60);
+
+        hour = (uint8_t)(totalSeconds / 3600L);
+        minute = (uint8_t)((totalSeconds / 60L) % 60);
+        second = (uint8_t)(totalSeconds % 60L);
 
 #if ACTUALLY_WRITE_TIME
-    bool ok = rtc.setTime(year, month, day, hour, minute, second);
+        /* Use our DS3231 class to write the time */
+        writeOk = rtc.setTime(year, month, day, hour, minute, second);
+        if (!writeOk)
+            error = 2;
 #else
-    bool ok = true;
+        writeOk = true;
 #endif
 
-    /* Read back to verify I2C is alive. */
-    uint16_t y2;
-    uint8_t mo2, d2, h2, mi2, s2;
-    if (ok && rtc.getTime(y2, mo2, d2, h2, mi2, s2))
-    {
-        digitalWrite(PIN_LED, HIGH); /* solid ON = success */
+#if VERIFY_READBACK
+        if (error == 0)
+        {
+            /* Use our DS3231 class to read back the time */
+            readOk = rtc.getTime(
+                readYear,
+                readMonth,
+                readDay,
+                readHour,
+                readMinute,
+                readSecond);
+
+            if (!readOk)
+                error = 3;
+        }
+#endif
     }
     else
     {
+        error = 1;
+    }
+
+    /*
+     * RTC has already been set above.
+     * Now wait for button/focus before typing debug output.
+     */
+    waitBeforeDebugOutput();
+
+    DigiKeyboard.sendKeyStroke(0);
+    DigiKeyboard.delay(500);
+
+    printStr("SET_RTC\n");
+    printStr("BTN=P1->VCC\n");
+
+    if (!parseOk)
+    {
+        printStr("ERR PARSE\n");
+        DigiKeyboard.delay(500);
+
         while (true)
-        { /* fast blink = failure */
-            digitalWrite(PIN_LED, HIGH);
-            delay(80);
-            digitalWrite(PIN_LED, LOW);
-            delay(80);
+        {
+            DigiKeyboard.delay(1000);
         }
     }
+
+    printDateTime("C=", compileYear, compileMonth, compileDay,
+                  compileHour, compileMinute, compileSecond);
+
+    printStr("TZ=");
+    printNum((int32_t)(TIMEZONE_OFFSET_MINUTES));
+    printChar('\n');
+
+    printStr("EX=");
+    printNum(EXTRA_SECONDS);
+    printChar('\n');
+
+    printDateTime("U=", year, month, day, hour, minute, second);
+
+    printStr("PREP=");
+    printNum(prepOk ? 1 : 0);
+    printChar('\n');
+
+#if ACTUALLY_WRITE_TIME
+    printStr("WRITE=");
+    printStr(writeOk ? "OK" : "ERR");
+    printChar('\n');
+#else
+    printStr("WRITE=SKIP\n");
+#endif
+
+#if VERIFY_READBACK
+    if (error == 2)
+    {
+        printStr("READ=SKIP\n");
+    }
+    else
+    {
+        printStr("READ=");
+        printStr(readOk ? "OK" : "ERR");
+        printChar('\n');
+
+        if (readOk)
+        {
+            printDateTime("R=", readYear, readMonth, readDay,
+                          readHour, readMinute, readSecond);
+        }
+    }
+#else
+    printStr("READ=SKIP\n");
+#endif
+
+    if (error != 0)
+    {
+        printStr("FAIL=");
+        printNum(error);
+        printChar('\n');
+
+        DigiKeyboard.delay(500);
+
+        while (true)
+        {
+            DigiKeyboard.delay(1000);
+        }
+    }
+
+    printStr("DONE\n");
+
+    DigiKeyboard.delay(2000);
 }
 
 void loop()
 {
-    /* One-shot — nothing to do here. */
+    /* One-shot sketch. */
 }
