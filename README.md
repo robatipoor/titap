@@ -33,18 +33,28 @@ No drivers, no app, no Bluetooth — works on any OS that accepts USB keyboards.
 | DS3231 RTC module             | Tiny RTC I²C breakouts work; SQW pin unused.   |
 | CR2032 cell (for DS3231)      | Keeps time when USB unplugged.                 |
 | Tactile push-button (SPST-NO) | Any momentary switch.                          |
-| 10 kΩ resistor (optional)     | External pull-up if P5 is unreliable.          |
+| 10 kΩ resistor (optional)     | External pull-down .                           |
 
 ### Wiring
 
 ```
-   DigiSpark          DS3231 module        Button
-   ──────────         ──────────────       ──────
-   P0  ─────────────── SDA
-   P2  ─────────────── SCL
-   5V  ─────────────── VCC
-   GND ─────────────── GND ────────────────┐
-   P1  ────────────────────────────────────┘  (button to GND)
+┌───────────│                       ┌───────────────┐
+│           │ P0 ────────────────── │ SDA           │
+│           │                       │               │
+│           │ P2 ────────────────── │ SCL           │
+│   MCU     │                       │      DS3231   │
+│           │ 5V ────────────────── │ VCC           │
+│ Digispark │                       │               │
+│ Attiny85  │ GND ───────────────── │ GND           │
+│           │                       └───────────────┘
+│           │
+│           │ 5V ─────────────────────────────────── VCC (Button)
+│           │
+│           │ P1 ─────────┬───────────────────────── OUT (Button)
+│           │             │
+│           │             └──[ 10kΩ ]─────────────── GND
+└───────────│
+
 ```
 
 > **About P1 and the on-board LED.** The DigiSpark has only six pins:
@@ -53,17 +63,6 @@ No drivers, no app, no Bluetooth — works on any OS that accepts USB keyboards.
 > (there is no status blinking). If you want the LED back, burn the
 > `RSTDISBL` fuse so P5 becomes a plain GPIO, move the button to P5, and swap
 > `PIN_LED`/`PIN_BUTTON` in `src/main.cpp` (see "Enable the LED" below).
-
-### ATtiny85 Pin Map
-
-```
-                ┌─────┐
-        P5 (A0) ─┤1   8├─ VCC            ← P5 = RESET (fuse to use as GPIO)
-   USB- D4 (P4) ─┤2   7├─ P2 (SCL) ── DS3231
-   USB+ D3 (P3) ─┤3   6├─ P1 (button)     ← shared with the LED
-            GND  ─┤4   5├─ P0 (SDA) ── DS3231
-                └─────┘
-```
 
 ---
 
@@ -93,10 +92,10 @@ into <https://stefansundin.github.io/qrgen/> and copy the `secret=...` value.
 ### 3. Seed the DS3231 with UTC Time (One-Time)
 
 ```bash
-# 1. Edit src_set_rtc/main.cpp and set TIMEZONE_OFFSET_HOURS for your location.
+# 1. Edit src/set_rtc/main.cpp and set TIMEZONE_OFFSET_HOURS for your location.
 #    e.g. Tehran = 3.5, London = 0, New York (winter) = -5
 # 2. Flash the RTC setter:
-pio run -e set_rtc -t upload
+pio run -e seed-rtc -t upload
 ```
 
 When prompted by micronucleus, **plug the DigiSpark into USB within 5 seconds**.
