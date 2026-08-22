@@ -3,7 +3,7 @@
  *
  * Compiles with a desktop C++ compiler (no Arduino dependencies):
  *
- *     g++ -O2 -I lib/SHA1 -I lib/TOTP test/vector_test.cpp \
+ *     g++ -O2 -I lib/SHA1 -I lib/TOTP test/test_vector/vector_test.cpp \
  *         lib/SHA1/sha1.cpp lib/TOTP/totp.cpp -o /tmp/vtest && /tmp/vtest
  *
  * Every TOTP implementation in the world must produce these exact codes for

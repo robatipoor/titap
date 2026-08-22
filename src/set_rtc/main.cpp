@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- *  set_rtc — DS3231 time-setter with DigiKeyboard debug output
+ *  set_rtc — DS3231 time-setter with USB-HID debug output (HidWriter)
  * ----------------------------------------------------------------------------
  *  Button wiring expected by this version:
  *
@@ -15,12 +15,14 @@
  */
 
 #include <Arduino.h>
-#include <DigiKeyboard.h>
 #include <string.h>
 #include <stdlib.h>
 
 /* Include our standalone DS3231 driver class */
 #include "ds3231.h"
+
+/* Shared USB-HID debug printer (lib/HidWriter) */
+#include "HidWriter.h"
 
 /* ----------------------------------------------------------------------------
  * Set this to the UTC offset of the BUILD MACHINE in whole minutes.
@@ -63,108 +65,11 @@
 /* Your button connects P1 to VCC, so pressed = HIGH. */
 #define BUTTON_PRESSED HIGH
 
-/* Small delay between typed characters.
+/* Small delay between typed characters, used by HidWriter.
  * If characters are missing, increase this.
  * If output is too slow, set to 0.
  */
-#define DEBUG_CHAR_DELAY_MS 5
-
-#if DEBUG_CHAR_DELAY_MS > 0
-#define DBG_DELAY(ms) DigiKeyboard.delay(ms)
-#else
-#define DBG_DELAY(ms)
-#endif
-
-/* ----------------------------------------------------------------------------
- * Debug keyboard helpers
- * -------------------------------------------------------------------------*/
-
-static void printChar(char c)
-{
-    char tmp[2] = {c, '\0'};
-    DigiKeyboard.print(tmp);
-    DBG_DELAY(DEBUG_CHAR_DELAY_MS);
-}
-
-static void printStr(const char *s)
-{
-    while (*s)
-    {
-        printChar(*s);
-        s++;
-    }
-}
-
-static void printNum(int32_t v)
-{
-    uint32_t u;
-
-    if (v < 0)
-    {
-        printChar('-');
-        /* Safe for INT32_MIN. */
-        u = (uint32_t)(-(v + 1));
-        u++;
-    }
-    else
-    {
-        u = (uint32_t)v;
-    }
-
-    if (u == 0)
-    {
-        printChar('0');
-        return;
-    }
-
-    char buf[10];
-    uint8_t n = 0;
-
-    while (u > 0)
-    {
-        buf[n++] = (char)('0' + (u % 10));
-        u /= 10;
-    }
-
-    while (n > 0)
-    {
-        printChar(buf[--n]);
-    }
-}
-
-static void print2(uint8_t v)
-{
-    printChar((char)('0' + (v / 10)));
-    printChar((char)('0' + (v % 10)));
-}
-
-static void printDateTime(
-    const char *label,
-    uint16_t year,
-    uint8_t month,
-    uint8_t day,
-    uint8_t hour,
-    uint8_t minute,
-    uint8_t second)
-{
-    printStr(label);
-
-    printNum((int32_t)year);
-    printChar('-');
-    print2(month);
-    printChar('-');
-    print2(day);
-    printChar(' ');
-
-    print2(hour);
-    printChar(':');
-    print2(minute);
-    printChar(':');
-    print2(second);
-    printChar('\n');
-
-    DigiKeyboard.delay(100);
-}
+#define DBG_CHAR_DELAY_MS 5
 
 /* ----------------------------------------------------------------------------
  * Date/time parsing and calendar helpers
@@ -305,7 +210,7 @@ static DS3231 rtc;
 static void waitBeforeDebugOutput()
 {
 #if FIXED_DELAY_BEFORE_DEBUG_MS > 0
-    DigiKeyboard.delay(FIXED_DELAY_BEFORE_DEBUG_MS);
+    HidWriter::delay(FIXED_DELAY_BEFORE_DEBUG_MS);
 #endif
 
 #if WAIT_FOR_P1_BUTTON_TIMEOUT_MS > 0
@@ -334,7 +239,7 @@ static void waitBeforeDebugOutput()
 
             for (uint8_t j = 0; j < 5; j++)
             {
-                DigiKeyboard.delay(5);
+                HidWriter::delay(5);
 
                 if (digitalRead(BUTTON_PIN) == BUTTON_PRESSED)
                     stable++;
@@ -344,11 +249,11 @@ static void waitBeforeDebugOutput()
                 break;
         }
 
-        DigiKeyboard.delay(10);
+        HidWriter::delay(10);
     }
 
     /* Small settle delay. */
-    DigiKeyboard.delay(200);
+    HidWriter::delay(200);
 
 #endif
 }
@@ -473,86 +378,88 @@ void setup()
      */
     waitBeforeDebugOutput();
 
-    DigiKeyboard.sendKeyStroke(0);
-    DigiKeyboard.delay(500);
+    HidWriter::init();
 
-    printStr("SET_RTC\n");
-    printStr("BTN=P1->VCC\n");
+    DBG_PGM("SET_RTC\n");
+    DBG_PGM("BTN=P1->VCC\n");
 
     if (!parseOk)
     {
-        printStr("ERR PARSE\n");
-        DigiKeyboard.delay(500);
+        DBG_PGM("ERR PARSE\n");
+        HidWriter::delay(500);
 
         while (true)
         {
-            DigiKeyboard.delay(1000);
+            HidWriter::delay(1000);
         }
     }
 
-    printDateTime("C=", compileYear, compileMonth, compileDay,
-                  compileHour, compileMinute, compileSecond);
+    HidWriter::printDateTime(PSTR("C="), compileYear, compileMonth, compileDay,
+                                compileHour, compileMinute, compileSecond);
+    HidWriter::delay(100);
 
-    printStr("TZ=");
-    printNum((int32_t)(TIMEZONE_OFFSET_MINUTES));
-    printChar('\n');
+    DBG_PGM("TZ=");
+    HidWriter::printNum((int32_t)(TIMEZONE_OFFSET_MINUTES));
+    HidWriter::printChar('\n');
 
-    printStr("EX=");
-    printNum(EXTRA_SECONDS);
-    printChar('\n');
+    DBG_PGM("EX=");
+    HidWriter::printNum(EXTRA_SECONDS);
+    HidWriter::printChar('\n');
 
-    printDateTime("U=", year, month, day, hour, minute, second);
+    HidWriter::printDateTime(PSTR("U="), year, month, day, hour, minute, second);
+    HidWriter::delay(100);
 
-    printStr("PREP=");
-    printNum(prepOk ? 1 : 0);
-    printChar('\n');
+    DBG_PGM("PREP=");
+    HidWriter::printNum(prepOk ? 1 : 0);
+    HidWriter::printChar('\n');
 
 #if ACTUALLY_WRITE_TIME
-    printStr("WRITE=");
-    printStr(writeOk ? "OK" : "ERR");
-    printChar('\n');
+    DBG_PGM("WRITE=");
+    HidWriter::printStr(writeOk ? "OK" : "ERR");
+    HidWriter::printChar('\n');
 #else
-    printStr("WRITE=SKIP\n");
+    DBG_PGM("WRITE=SKIP\n");
 #endif
 
 #if VERIFY_READBACK
     if (error == 2)
     {
-        printStr("READ=SKIP\n");
+        DBG_PGM("READ=SKIP\n");
     }
     else
     {
-        printStr("READ=");
-        printStr(readOk ? "OK" : "ERR");
-        printChar('\n');
+        DBG_PGM("READ=");
+        HidWriter::printStr(readOk ? "OK" : "ERR");
+        HidWriter::printChar('\n');
 
         if (readOk)
         {
-            printDateTime("R=", readYear, readMonth, readDay,
-                          readHour, readMinute, readSecond);
+            HidWriter::printDateTime(PSTR("R="), readYear, readMonth, readDay,
+                                        readHour, readMinute, readSecond);
+            HidWriter::delay(100);
         }
     }
 #else
-    printStr("READ=SKIP\n");
+    DBG_PGM("READ=SKIP\n");
 #endif
 
     if (error != 0)
     {
-        printStr("FAIL=");
-        printNum(error);
-        printChar('\n');
+        DBG_PGM("FAIL=");
+        HidWriter::printNum(error);
+        HidWriter::printChar('\n');
 
-        DigiKeyboard.delay(500);
+        HidWriter::delay(500);
 
         while (true)
         {
-            DigiKeyboard.delay(1000);
+            HidWriter::delay(1000);
         }
     }
 
-    printStr("DONE\n");
+    DBG_PGM("DONE\n");
 
-    DigiKeyboard.delay(2000);
+    HidWriter::delay(2000);
 }
 
 void loop()

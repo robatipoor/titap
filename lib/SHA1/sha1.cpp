@@ -167,8 +167,8 @@ void hmac_sha1(const uint8_t *key, uint8_t key_len,
     memset(k_block, 0, SHA1_BLOCK_SIZE);
 
     /* RFC 2104 requires hashing keys longer than the 64-byte block first.
-     * That cannot occur here: the only key source is Base32::decode() into
-     * a 32-byte buffer (TOTP::compute), so key_len is always <= 32 < 64.
+     * That cannot occur here: the firmware decodes the Base32 secret into
+     * a 20-byte buffer (src/main.cpp), so key_len is always <= 20 < 64.
      * Truncation below is a defensive guard only — never reached in TOTP. */
     if (key_len > SHA1_BLOCK_SIZE)
     {

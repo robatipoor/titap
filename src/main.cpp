@@ -54,7 +54,7 @@
  *    The ATtiny85 has only 512 bytes of RAM. This code uses aggressive
  *    optimization techniques to prevent stack overflow and RAM exhaustion:
  *    - TOTP secret and error strings stored in Flash (PROGMEM), not RAM
- *    - Custom printPgm() function reads strings directly from Flash
+ *    - HidWriter library reads strings directly from Flash
  *    - Secret buffer reduced to 20 bytes (standard 160-bit TOTP key)
  *    - Global buffers used to prevent stack allocation inside loop()
  *    - Interrupts disabled during HMAC computation to prevent ISR stack clash
@@ -63,7 +63,6 @@
  */
 
 #include <Arduino.h>
-#include <DigiKeyboard.h>
 #include <TinyWireM.h>
 #include <avr/pgmspace.h>
 
@@ -71,6 +70,7 @@
 #include "base32.h"
 #include "totp.h"
 #include "ds3231.h"
+#include "HidWriter.h"
 
 /* ----------------------------- Configuration ----------------------------- */
 
@@ -93,13 +93,12 @@
  */
 static const char TOTP_SECRET_PROGMEM[] PROGMEM = "ZYNPBWLGBBCIHDIMOF4F2YF5M4";
 
-/* 
- * Error strings stored in Flash to save RAM.
- * The F() macro is not used because Digispark's DigiKeyboard library 
- * does not safely support it and can cause silent crashes.
+/*
+ * Error strings are printed via HidWriter (lib/HidWriter), which types them
+ * over USB HID. Use the DBG_PGM macro so literals stay in Flash (PROGMEM),
+ * not RAM. The F() macro is not used because Digispark's DigiKeyboard
+ * library does not safely support it and can cause silent crashes.
  */
-static const char ERR_SECRET_STR[] PROGMEM = "ERR_SECRET";
-static const char ERR_RTC_STR[] PROGMEM = "ERR_RTC";
 
 /*
  * GPIO pin for button input
@@ -166,24 +165,6 @@ static uint8_t g_secretLen = 0;
  */
 static char g_codeStr[7];
 
-/* ------------------------ Flash String Printer ------------------------ */
-
-/**
- * @brief Print a string stored in PROGMEM (Flash) via USB HID
- * 
- * Standard Arduino strings are copied to RAM at startup. On the ATtiny85,
- * this wastes precious memory. This function reads characters directly
- * from Flash and sends them one by one to DigiKeyboard, using 0 bytes of RAM.
- */
-static void printPgm(const char* str)
-{
-    char c;
-    while ((c = pgm_read_byte(str++)) != 0)
-    {
-        DigiKeyboard.print(c);
-    }
-}
-
 /* ------------------------ Debounced Button Reader ------------------------ */
 
 /**
@@ -247,7 +228,13 @@ void setup()
      * USB enumeration delay
      * 2000ms ensures host OS completes USB device enumeration.
      */
-    DigiKeyboard.delay(2000);
+    HidWriter::delay(2000);
+
+    /*
+     * Initialize the shared debug printer (flushes HID state so the
+     * first typed characters are not dropped).
+     */
+    HidWriter::init();
 
     /*
      * Decode Base32 TOTP secret
@@ -273,9 +260,9 @@ void setup()
          */
         while (true)
         {
-            DigiKeyboard.update();  /* Keep USB connection alive */
-            printPgm(ERR_SECRET_STR);
-            DigiKeyboard.delay(1000);
+            HidWriter::update();  /* Keep USB connection alive */
+            DBG_PGM("ERR_SECRET");
+            HidWriter::delay(1000);
         }
     }
     g_secretLen = (uint8_t)len;
@@ -303,15 +290,15 @@ void setup()
 void loop()
 {
     /*
-     * Mandatory DigiKeyboard.update() call
+     * Mandatory HidWriter::update() call
      * Must be called regularly to maintain USB HID connection.
      */
-    DigiKeyboard.update();
+    HidWriter::update();
 
     /* Quick return if button not pressed */
     if (!buttonHeld())
     {
-        DigiKeyboard.delay(10);  /* Small delay to prevent USB flooding */
+        HidWriter::delay(10);  /* Small delay to prevent USB flooding */
         return;
     }
 
@@ -321,8 +308,8 @@ void loop()
      */
     while (buttonHeld())
     {
-        DigiKeyboard.update();
-        DigiKeyboard.delay(5);
+        HidWriter::update();
+        HidWriter::delay(5);
     }
 
     /*
@@ -337,8 +324,8 @@ void loop()
          * RTC communication error
          * Report error via USB HID.
          */
-        printPgm(ERR_RTC_STR);
-        DigiKeyboard.delay(500);
+        DBG_PGM("ERR_RTC");
+        HidWriter::delay(500);
         return;
     }
 
@@ -363,16 +350,16 @@ void loop()
     /*
      * Type TOTP code via USB HID
      */
-    DigiKeyboard.print(g_codeStr);
+    HidWriter::printStr(g_codeStr);
 
 #if SEND_ENTER_AFTER
     /* Send Enter key to submit the code */
-    DigiKeyboard.sendKeyStroke(0x28);  /* USB HID keycode for ENTER */
+    HidWriter::sendKeyStroke(0x28);  /* USB HID keycode for ENTER */
 #endif
 
     /*
      * Post-type cooldown
      * 1500ms provides comfortable margin without being noticeably slow.
      */
-    DigiKeyboard.delay(POST_TYPE_COOLDOWN_MS);
+    HidWriter::delay(POST_TYPE_COOLDOWN_MS);
 }

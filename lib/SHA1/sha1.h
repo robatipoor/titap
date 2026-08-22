@@ -42,7 +42,8 @@ private:
  * HMAC-SHA1 — RFC 2104, specialised for the TOTP message shape.
  *
  * Invariants (enforced/guarded in hmac_sha1):
- *  - key_len <= 64: the only key source is a 32-byte secret buffer.
+ *  - key_len <= 64 (clamped): firmware keys come from a 20-byte secret
+ *    buffer, so this never triggers.
  *  - msg_len <= 55: msg || 0x80 || 8-byte length must fit one SHA-1 block.
  *
  * The message must be short (msg_len <= 55 B) so that key-pad block +

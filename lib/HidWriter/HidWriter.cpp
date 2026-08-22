@@ -1,15 +1,15 @@
-#include "DebugPrinter.h"
+#include "HidWriter.h"
 #include <DigiKeyboard.h>
 #include <avr/pgmspace.h>
 
-void DebugPrinter::init() {
+void HidWriter::init() {
     DigiKeyboard.sendKeyStroke(0);
     DigiKeyboard.delay(500);
 }
 
-void DebugPrinter::printChar(char c) {
+void HidWriter::printChar(char c) {
     // The static buffer is now guaranteed to be the ONLY one in RAM, 
-    // no matter how many files include DebugPrinter.h
+    // no matter how many files include HidWriter.h
     static char _charBuf[2] = {0, 0}; 
     _charBuf[0] = c;
     DigiKeyboard.print(_charBuf);
@@ -21,20 +21,20 @@ void DebugPrinter::printChar(char c) {
     #endif
 }
 
-void DebugPrinter::printPgm(const char* str) {
+void HidWriter::printPgm(const char* str) {
     char c;
     while ((c = pgm_read_byte(str++)) != 0) {
         printChar(c);
     }
 }
 
-void DebugPrinter::printStr(const char* str) {
+void HidWriter::printStr(const char* str) {
     while (*str) {
         printChar(*str++);
     }
 }
 
-void DebugPrinter::printUNum(uint32_t u) {
+void HidWriter::printUNum(uint32_t u) {
     static char _numBuf[12]; // Safe, single instance in RAM
     if (u == 0) {
         printChar('0');
@@ -52,7 +52,7 @@ void DebugPrinter::printUNum(uint32_t u) {
     }
 }
 
-void DebugPrinter::printNum(int32_t v) {
+void HidWriter::printNum(int32_t v) {
     if (v < 0) {
         printChar('-');
         uint32_t u = (uint32_t)(-(v + 1));
@@ -63,19 +63,31 @@ void DebugPrinter::printNum(int32_t v) {
     }
 }
 
-void DebugPrinter::print2(uint8_t v) {
+void HidWriter::print2(uint8_t v) {
     printChar('0' + (v / 10));
     printChar('0' + (v % 10));
 }
 
-void DebugPrinter::print4(uint16_t v) {
+void HidWriter::print4(uint16_t v) {
     print2(v / 100);
     print2(v % 100);
 }
 
-void DebugPrinter::printDateTime(const char* label, uint16_t y, uint8_t m, uint8_t d, 
+void HidWriter::printDateTime(const char* label, uint16_t y, uint8_t m, uint8_t d,
                                  uint8_t h, uint8_t i, uint8_t s) {
     printPgm(label);
     print4(y); printChar('-'); print2(m); printChar('-'); print2(d); printChar(' ');
     print2(h); printChar(':'); print2(i); printChar(':'); print2(s); printChar('\n');
+}
+
+void HidWriter::update() {
+    DigiKeyboard.update();
+}
+
+void HidWriter::delay(long ms) {
+    DigiKeyboard.delay(ms);
+}
+
+void HidWriter::sendKeyStroke(uint8_t key) {
+    DigiKeyboard.sendKeyStroke(key);
 }
