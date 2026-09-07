@@ -48,26 +48,29 @@ The three hardest ideas behind it:
 ```
 titap/
 ├── platformio.ini          ← Build configuration (3 "environments")
+├── decode_secret.py        ← Generates lib/Secret/secret.h from your otpauth secret
 ├── src/
 │   ├── main.cpp            ← Main firmware: button → RTC → TOTP → type
 │   └── set_rtc/
 │       └── main.cpp        ← One-time helper: seeds the DS3231 with UTC time
 ├── lib/                    ← Self-contained libraries (one folder each)
-│   ├── Base32/             ← base32.cpp/h  — decodes the secret string
 │   ├── DS3231/             ← ds3231.cpp/h  — I²C driver for the clock chip
 │   ├── HidWriter/          ← hidwriter.cpp/h — shared USB-HID text printer
+│   ├── Secret/             ← secret.h      — generated raw key bytes (don't edit)
 │   ├── SHA1/               ← sha1.cpp/h    — SHA-1 + HMAC-SHA1 from scratch
 │   └── TOTP/               ← totp.cpp/h    — RFC 6238 one-time-password math
 └── test/
+    ├── test_secret/        ← Unity: hashes the real embedded secret bytes
     ├── test_totp/          ← Unity unit tests for TOTP::compute (host-side)
     └── test_vector/        ← Standalone RFC 6238 conformance check
 ```
 
 | File | Role in one sentence |
 |------|----------------------|
+| `decode_secret.py` | The one place a human-readable secret becomes raw bytes. Validates Base32, then writes `lib/Secret/secret.h`. |
 | `src/main.cpp` | The app. Reads time, computes code, types it. |
 | `src/set_rtc/main.cpp` | A separate "installer" sketch that writes UTC time to the DS3231 once. |
-| `lib/Base32` | Decodes your Base32 `secret=` string into raw key bytes. |
+| `lib/Secret` | Your key as a `TOTP_SECRET_RAW[]` byte array (PROGMEM on AVR). Generated — never hand-edited. |
 | `lib/DS3231` | Talks to the clock chip over I²C; converts calendar → Unix time. |
 | `lib/HidWriter` | Types text over USB HID; the only file allowed to include `DigiKeyboard.h`. |
 | `lib/SHA1` | The crypto. SHA-1 hash + HMAC-SHA1, written to fit in 512 B RAM. |
@@ -89,16 +92,18 @@ Read this in order — it's the whole app's skeleton:
    pull-down to GND is recommended for noise immunity.
 2. **Wait 2000 ms** so the host PC enumerates the USB keyboard, then flush
    HID state (`HidWriter::init()`).
-3. **Decode the secret** (`Base32::decode` from a PROGMEM copy). If it's
-   malformed → type `ERR_SECRET` every second forever (there is no code to
-   type without a secret). There is **no compile-time guard** — if you ship
-   the default test secret, the build will happily succeed.
+3. **Load the secret** — `memcpy_P(g_secret, TOTP_SECRET_RAW,
+   TOTP_SECRET_LEN)` copies the raw key bytes from Flash (PROGMEM in
+   `lib/Secret/secret.h`) into a RAM buffer sized from the same header.
+   There is **no runtime decode and no `ERR_SECRET` path** — a malformed
+   secret can't exist on the device, because `decode_secret.py` already
+   validated it when it generated the header.
 4. **Start I²C + DS3231.** Not fatal at boot if the chip is missing — you
    might plug it in later; the error is reported per-button-press.
 
-> ⚠️ The stock secret `ZYNPBWLGBBCIHDIMOF4F2YF5M4` in `src/main.cpp`
-> (`TOTP_SECRET_PROGMEM`) is a public placeholder. Replace it with the
-> `secret=` value from your account's QR code before flashing.
+> ⚠️ The checked-in `lib/Secret/secret.h` holds a **public test secret**.
+> Before flashing a real device, regenerate it from your own account's QR
+> code with `decode_secret.py` (see README §2) and keep the file private.
 
 ---
 
@@ -136,20 +141,39 @@ the textbook Arduino debounce — remember it, you'll see it everywhere.
 
 ## 5. Deep Dive: Each Library
 
-### 5.1 `lib/Base32` — the secret decoder
+### 5.1 `lib/Secret` — the generated key header
 
-Your secret is given to you as a **Base32** string (that's what the QR code's
-`secret=` value is). This file turns it back into raw bytes:
+There is **no Base32 decoder in the firmware**. Your secret is given to you as
+a **Base32** string (that's what the QR code's `secret=` value is), but turning
+it into raw bytes happens once, on your desktop, in `decode_secret.py`:
 
 ```
-"JBSWY3DPEHPK3PXP"   ──decode──▶  10 raw key bytes
+"JBSWY3DPEHPK3PXP"  ──decode_secret.py──▶  lib/Secret/secret.h
 ```
 
-- Every 8 output bits come from 8 input characters' worth of 5-bit groups.
-- Ignores spaces/dashes/underscores/`=` padding (so users can paste ugly
-  strings); lowercase letters are accepted.
-- Returns the number of bytes, or `-1` on invalid input or if the output
-  buffer would overflow.
+`secret.h` is plain C that the firmware `#include`s:
+
+```c
+static const uint8_t TOTP_SECRET_RAW[] TOTP_SECRET_PROGMEM = { 0xCE, 0x1A, ... };
+#define TOTP_SECRET_LEN 16
+```
+
+`TOTP_SECRET_PROGMEM` is a small wrapper around `PROGMEM` that the header
+itself defines: it expands to `PROGMEM` on AVR and to nothing on the host
+(see the "dual-safe" note below).
+
+- The script strips spaces/dashes/underscores/`=` padding, accepts lowercase,
+  and rejects characters outside the Base32 alphabet with typo hints
+  (`0→O`, `1→I`, `8→B/H`, `l→I`).
+- It round-trip re-encodes the decoded bytes against your input before
+  writing anything, so a transcription error can't be flashed silently.
+- The header is **AVR/host dual-safe**: `PROGMEM` on AVR (keeps the key out
+  of the 512 B SRAM), plain RAM on the host so native tests can hash the real
+  bytes. `lib/Secret/` matches the include name `secret.h`, so PlatformIO
+  auto-discovers it as a header-only library.
+- Because the header lives under `lib/`, the test env can `#include "secret.h"`
+  too — `test_secret` (§8.2) hashes these exact bytes against reference codes
+  and fails on the host if you ever regenerate the header with a wrong secret.
 
 ### 5.2 `lib/DS3231` — the clock chip driver
 
@@ -213,7 +237,8 @@ HMAC(K, m) = SHA1( (K ⊕ opad) || SHA1( (K ⊕ ipad) || m ) )
   get `K ⊕ opad` back — clever memory reuse on a 512 B part).
 - Guards: `msg_len` is clamped to 55 bytes so the padding never overflows
   its block; keys longer than 64 bytes are clamped too (never reached — the
-  firmware decodes the secret into a 20-byte buffer).
+  firmware passes the key pre-decoded from `lib/Secret/secret.h`, so
+  `key_len` is always ≤ 20 < 64).
 
 ### 5.5 `lib/TOTP` — the 6-digit code (RFC 6238)
 
@@ -275,8 +300,8 @@ Measured with `pio run`'s size checker:
 
 | Resource | Budget | Firmware env | Seed-RTC env | Consequence |
 |----------|--------|--------------|--------------|-------------|
-| Flash    | 6650 B | 6230 B (94%) | 5664 B       | Almost no room — every addition is a real decision. |
-| Static SRAM (.data+.bss) | 512 B | 424 B (83%) | 230 B | ~88 B left for stack + ISR frames on the main app. |
+| Flash    | 6650 B | 5938 B (89%) | 5676 B       | Almost no room — every addition is a real decision. |
+| Static SRAM (.data+.bss) | 512 B | 395 B (77%) | 230 B | ~117 B left for stack + ISR frames on the main app. |
 
 Because of this, the code does things that look odd to a desktop developer:
 
@@ -284,13 +309,13 @@ Because of this, the code does things that look odd to a desktop developer:
   digit formatting instead.
 - **No dynamic allocation** (`new`/`malloc`) — fixed-size buffers only.
 - **Strings live in Flash** — `PROGMEM` + `pgm_read_byte` everywhere
-  (`TOTP_SECRET_PROGMEM`, error strings, labels).
+  (the key in `lib/Secret/secret.h`, error strings, labels).
 - **Block-at-a-time SHA-1** — no streaming state; 2-block-only messages.
 - **Buffer reuse** — the HMAC `k_block` is XORed in place for ipad→opad.
 - **Static work buffers** — SHA-1 schedule/context and HMAC buffers are
   `static`, not stack arrays, so peak stack stays shallow.
 - **Interrupts off during HMAC** — the USB ISR can't be allowed to nest on
-  top of the deepest call chain when free headroom is ~88 B.
+  top of the deepest call chain when free headroom is ~117 B.
 
 Rule of thumb for this project: *if a change adds more than ~100 bytes of
 flash or a big stack array, think twice and measure.*
@@ -313,20 +338,23 @@ match what gets typed:
 | Typed message | Source | Meaning |
 |---------------|--------|---------|
 | `<6 digits>` + Enter | main app | Success — the current TOTP code. |
-| `ERR_SECRET` (repeats ~every second forever) | main app `setup()` | Base32 decode failed → check `TOTP_SECRET_PROGMEM`. |
 | `ERR_RTC` (once per button press) | main app `loop()` | DS3231 didn't answer or returned garbage → see §8.3. |
-| `SET_RTC`, `BTN=P1->VCC` | seed-rtc banner | Report start; expected wiring reminder. |
-| `C=<local>` / `U=<UTC>` | seed-rtc | Compile timestamp and its UTC conversion. |
-| `TZ=210` / `EX=0` | seed-rtc | The offset minutes and extra seconds applied. |
-| `WRITE=OK` / `WRITE=ERR` | seed-rtc | Register write ACKed or not. |
-| `READ=OK` + `R=<time>` / `READ=ERR` | seed-rtc | Read-back verification result. |
-| `FAIL=1/2/3` | seed-rtc | 1 = parse error, 2 = write failed, 3 = read-back failed. |
-| `DONE` | seed-rtc | Everything OK. |
+| `# SET_RTC`, `# BTN=P1->VCC` | seed-rtc banner | Report start; expected wiring reminder. |
+| `# ERR PARSE` | seed-rtc | `__DATE__`/`__TIME__` couldn't be parsed (should never happen). |
+| `# C=<local>` / `# U=<UTC>` | seed-rtc | Compile timestamp and its UTC conversion. |
+| `# TZ=210` / `# EX=0` | seed-rtc | The offset minutes and extra seconds applied. |
+| `# PREP=1` | seed-rtc | I²C + DS3231 prepared OK. |
+| `# WRITE=OK` / `# WRITE=ERR` | seed-rtc | Register write ACKed or not. |
+| `# READ=OK` + `# R=<time>` / `# READ=ERR` | seed-rtc | Read-back verification result. |
+| `# FAIL=1/2/3` | seed-rtc | 1 = parse error, 2 = write failed, 3 = read-back failed. |
+| `# DONE` | seed-rtc | Everything OK. |
 
-Note the seed-rtc flow: the RTC is written immediately at boot; the sketch
-then waits ~3 s (plus up to 10 s for a button press) before typing, so you
-have time to focus the editor. All timings are defines at the top of
-`src/set_rtc/main.cpp`.
+Note the seed-rtc flow: the RTC is written *immediately at boot*; the sketch
+then initializes USB and waits **forever for a P1 button press** before
+typing anything — so you can take your time focusing the editor, then press
+the button to get the report. Because the button is also used here, seed-rtc
+shares the same active-HIGH wiring as the main app. Every line starts with
+`#` so you can tell seed-rtc output from the main app's codes.
 
 When you change behaviour, print a *new, distinct* message — typing is the
 only debug channel you have.
@@ -342,11 +370,16 @@ firmware**, so the DigiSpark flash binary is unaffected by them.
 pio test -e test
 ```
 
-Two suites run:
+Three suites run:
 
 - `test_totp` — Unity tests for `TOTP::compute` (RFC 6238 Appendix B vectors,
   RFC 4226 Appendix D counter-0 vector, 30-second window edges, single-byte /
   empty / 64-byte secrets, `uint32_t` boundary timestamps, result range).
+- `test_secret` — hashes the *actual* embedded bytes from
+  `lib/Secret/secret.h` (via `TOTP_SECRET_RAW`/`TOTP_SECRET_LEN`) against
+  reference codes computed independently. It's the guard on the
+  `decode_secret.py` → `secret.h` workflow: a mis-typed secret or a botched
+  header regeneration fails here on the host, before anything is flashed.
 - `test_vector` — standalone RFC 6238 conformance check for HMAC-SHA1 + TOTP
   (has its own `main()`, so it also compiles standalone).
 
@@ -372,8 +405,8 @@ Things to check:
 4. **Address** — the driver hardcodes `0x68` as `DS3231_ADDR`
    (`lib/DS3231/ds3231.cpp`). Some modules ship with an address jumper; if
    you moved it, update the constant.
-5. **Re-seed** — re-run the `seed-rtc` env and watch its report: you want
-   `WRITE=OK`, `READ=OK`, `DONE`.
+5. **Re-seed** — re-run the `seed-rtc` env, press P1, and watch its report:
+   you want `# WRITE=OK`, `# READ=OK`, `# DONE`.
 6. **I²C bus lock** — if a read was interrupted the chip can hold SCL low;
    power-cycle (unplug USB) to reset.
 
@@ -384,9 +417,12 @@ A 6-digit code appears, yet it's rejected. Checklist:
 1. **Clock wrong** → re-run `set_rtc` and double-check
    `TIMEZONE_OFFSET_MINUTES` in `src/set_rtc/main.cpp` (your local UTC
    offset *right now*, DST included, relative to the build machine's clock).
-2. **Secret mismatch** → the secret in `TOTP_SECRET_PROGMEM`
-   (`src/main.cpp`) must match the account's QR code *exactly* (Base32 is
-   case-insensitive, but no typos).
+2. **Secret mismatch** → the bytes in `lib/Secret/secret.h` come from
+   whatever you pasted into `decode_secret.py`. Re-run it and compare the
+   pasted secret with the account's QR code *exactly* (Base32 is
+   case-insensitive, but no typos). `test_secret` (§8.2) confirms the header
+   bytes hash to valid codes, but it can only verify the secret you gave the
+   script — not that it's *your* secret.
 3. **Wrong window** → your phone app and the device must both be within ±30 s
    of true UTC. If the phone and the token disagree but each is internally
    consistent, it's the clock, not the math.

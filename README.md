@@ -77,20 +77,32 @@ pip install platformio
 
 ### 2. Set Your TOTP Secret
 
-Edit `src/main.cpp`:
+The firmware has **no Base32 decoder**: the key is compiled in as pre-decoded
+raw bytes. `decode_secret.py` is the one place that turns your human-readable
+secret into those bytes (so a mis-typed secret can never silently ship):
 
-```cpp
-static const char TOTP_SECRET_PROGMEM[] PROGMEM = "ZYNPBWLGBBCIHDIMOF4F2YF5M4";
+```bash
+# A bare Base32 secret:
+python3 decode_secret.py "JBSWY3DPEHPK3PXP"
+
+# Or a whole otpauth:// URL (only secret= is used):
+python3 decode_secret.py "otpauth://totp/Example:you?secret=JBSWY3DPEHPK3PXP&issuer=Example"
 ```
 
-To get the Base32 secret from an `otpauth://` QR code, paste the QR image
-into <https://stefansundin.github.io/qrgen/> and copy the `secret=...` value.
-The decoder accepts lowercase letters, spaces, dashes and `=` padding;
-the raw key may be up to 20 bytes (160-bit).
+The script validates the Base32 alphabet (with typo hints for `0/O`, `1/I`),
+round-trip re-encodes the bytes to check them, then writes
+`lib/Secret/secret.h` — a `TOTP_SECRET_RAW[]` byte array plus
+`TOTP_SECRET_LEN`. `src/main.cpp` already `#include`s that header, so you just
+rebuild and flash.
 
-> **Security note.** The secret is compiled into the firmware. Anyone with
-> physical access to the DigiSpark can read it back. Treat the device as
-> sensitive as a hardware security key — don't lend it, don't lose it.
+To get a secret out of a QR code, paste the image into
+<https://stefansundin.github.io/qrgen/> and copy the `secret=...` value.
+
+> **Security note.** The key is compiled into the firmware. Anyone with
+> physical access to the DigiSpark can read it back, so treat the device like
+> a hardware security key — don't lend it, don't lose it. The checked-in
+> `lib/Secret/secret.h` holds a **public test secret**; generate your own and
+> keep the file private before flashing a real device.
 
 ### 3. Seed the DS3231 with UTC Time (One-Time)
 
@@ -98,19 +110,21 @@ the raw key may be up to 20 bytes (160-bit).
 # 1. Edit src/set_rtc/main.cpp and set TIMEZONE_OFFSET_MINUTES to your
 #    build machine's UTC offset in whole minutes.
 #    e.g. Tehran = 3*60+30, London = 0, New York (winter) = -(5*60)
-# 2. Open a blank text editor window (the device will type its report into it).
-# 3. Flash the RTC setter:
+# 2. Flash the RTC setter:
 pio run -e seed-rtc -t upload
 ```
 
 When prompted by micronucleus, **plug the DigiSpark into USB within 5 seconds**.
 
-The device sets the RTC immediately at boot, waits ~3 s (plus up to 10 s
-for a button press), then types its report into the focused text editor:
+The RTC is set immediately at boot. USB initializes next, then the sketch
+**waits for a press of the P1 button** before typing its report — so focus a
+blank text editor whenever you're ready, then press the button. Every report
+line starts with `#`:
 
-- `WRITE=OK` + `READ=OK` + `DONE` → success, DS3231 now keeps UTC time.
-- `FAIL=2` → DS3231 write failed (check wiring); `FAIL=3` → read-back failed;
-  `FAIL=1` → internal compile-timestamp parse error (should never happen).
+- `# WRITE=OK` + `# READ=OK` + `# DONE` → success, DS3231 now keeps UTC time.
+- `# FAIL=2` → DS3231 write failed (check wiring); `# FAIL=3` → read-back
+  failed; `# FAIL=1` → internal compile-timestamp parse error (should never
+  happen).
 
 ### 4. Flash the Main Firmware
 
@@ -138,7 +152,6 @@ All feedback is typed over USB HID into whatever field has focus:
 | Message typed | Meaning                                        |
 |---------------|------------------------------------------------|
 | `123456` + Enter | Success — the current TOTP code.            |
-| `ERR_SECRET` (repeats every second) | Base32 secret invalid — fix `TOTP_SECRET_PROGMEM` in `src/main.cpp`. |
 | `ERR_RTC` | DS3231 not responding or never seeded — check I²C wiring / re-run the `seed-rtc` env. |
 
 ### Tunable Options
@@ -147,11 +160,13 @@ In `src/main.cpp`:
 
 | Define                   | Default              | Effect                                  |
 |--------------------------|----------------------|-----------------------------------------|
-| `TOTP_SECRET_PROGMEM`    | `"ZYNPBWLGBBCIHDIMOF4F2YF5M4"` | Your Base32 TOTP secret        |
 | `PIN_BUTTON`             | `1`                  | Button input pin (P1, active-HIGH)      |
 | `DEBOUNCE_MS`            | `50`                 | Button debounce window                  |
 | `POST_TYPE_COOLDOWN_MS`  | `1500`               | Anti-double-trigger delay after typing  |
 | `SEND_ENTER_AFTER`       | `1`                  | 1 = press Enter after code; 0 = don't   |
+
+The secret is **not** a `#define` here anymore — set it once via
+`decode_secret.py` (Step 2), which writes `lib/Secret/secret.h`.
 
 In `src/set_rtc/main.cpp` (one-time seeding):
 
@@ -169,17 +184,19 @@ In `src/set_rtc/main.cpp` (one-time seeding):
 ```
 titap/
 ├── platformio.ini          ← Build configuration (3 environments)
+├── decode_secret.py        ← Generates lib/Secret/secret.h from your secret
 ├── src/
 │   ├── main.cpp            ← Main firmware: button → RTC → TOTP → type
 │   └── set_rtc/
 │       └── main.cpp        ← One-time helper: seeds the DS3231 with UTC time
 ├── lib/                    ← Self-contained libraries (one folder each)
-│   ├── Base32/             ← Decodes the secret string
 │   ├── DS3231/             ← I²C driver for the clock chip
 │   ├── HidWriter/          ← Shared USB-HID text printer (wraps DigiKeyboard)
+│   ├── Secret/             ← Your key bytes as PROGMEM — generated, don't edit
 │   ├── SHA1/               ← SHA-1 + HMAC-SHA1 from scratch
 │   └── TOTP/               ← RFC 6238 one-time-password math
 └── test/
+    ├── test_secret/        ← Unity: hashes the real embedded secret
     ├── test_totp/          ← Unity unit tests (host-side)
     └── test_vector/        ← Standalone RFC 6238 conformance check
 ```
@@ -194,10 +211,18 @@ The crypto is pure C++ with no Arduino dependencies and runs on your desktop:
 pio test -e test
 ```
 
-Two suites run: Unity unit tests (`test_totp`) against RFC 6238 Appendix B /
-RFC 4226 Appendix D vectors, and a standalone conformance check
-(`test_vector`). Tests are compiled with the host toolchain only — they are
-never linked into the firmware binary.
+Three suites run:
+
+- **`test_totp`** — Unity unit tests against RFC 6238 Appendix B / RFC 4226
+  Appendix D vectors.
+- **`test_secret`** — hashes the *actual* embedded key bytes from
+  `lib/Secret/secret.h` against reference codes, so a mis-typed secret or a
+  botched re-generation of the header fails here on the host before anything
+  is flashed.
+- **`test_vector`** — a standalone RFC 6238 conformance check.
+
+Tests are compiled with the host toolchain only — they are never linked into
+the firmware binary.
 
 ---
 
@@ -207,10 +232,10 @@ Measured with PlatformIO's size checker (`pio run`):
 
 | Region | Firmware env | Seed-RTC env | Notes                                     |
 |--------|--------------|--------------|-------------------------------------------|
-| Flash  | 6230 / 6650 B (94%) | 5664 B | USB stack + DigiKeyboard dominate.        |
-| Static RAM (.data+.bss) | 424 / 512 B (83%) | 230 B | Secret, buffers, USB descriptors. |
+| Flash  | 5938 / 6650 B (89%) | 5676 / 6650 B (85%) | USB stack + DigiKeyboard dominate.        |
+| Static RAM (.data+.bss) | 395 / 512 B (77%) | 230 / 512 B (45%) | Secret, buffers, USB descriptors. |
 
-Only ~88 B of SRAM remain for the stack at runtime, which is why the code:
+Only ~117 B of SRAM remain for the stack at runtime, which is why the code:
 
 - stores strings and the secret in Flash (`PROGMEM`),
 - keeps SHA-1/HMAC work buffers as statics instead of stack arrays,
