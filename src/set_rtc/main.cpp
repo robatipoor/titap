@@ -2,15 +2,19 @@
  * ============================================================================
  *  set_rtc — DS3231 time-setter with USB-HID debug output (HidWriter)
  * ----------------------------------------------------------------------------
+ *  Modified behavior:
+ *
+ *    - RTC is still set automatically at power-up.
+ *    - Debug output is typed ONLY after the P1 button is pressed.
+ *    - Every typed debug line starts with '#'.
+ *
  *  Button wiring expected by this version:
  *
  *      P1 ---- Button ---- VCC
  *      P1 ---- 10k resistor ---- GND   (recommended pull-down)
  *
  *  Debug output is typed as a USB keyboard.
- *  Open a blank text editor before uploading/running this sketch.
- *
- *  LED is not used.
+ *  Open a blank text editor, then press the P1 button.
  * ============================================================================
  */
 
@@ -46,19 +50,10 @@
 /* Set to 0 if readback falsely fails but RTC time is written correctly. */
 #define VERIFY_READBACK 1
 
-/* Fixed delay before debug typing.
- * This gives you time to focus the text editor.
- * The RTC is already set before this delay.
+/* Optional delay after a stable button press, before typing starts.
+ * This can help make sure the text editor is focused.
  */
-#define FIXED_DELAY_BEFORE_DEBUG_MS 3000
-
-/* Wait for P1 button before typing debug output.
- * The RTC is already set before this wait.
- *
- * 10000 = wait up to 10 seconds.
- * 0     = do not wait for button.
- */
-#define WAIT_FOR_P1_BUTTON_TIMEOUT_MS 10000
+#define DELAY_AFTER_BUTTON_PRESS_MS 200
 
 #define BUTTON_PIN 1
 
@@ -201,20 +196,13 @@ static void nextDay(uint16_t &y, uint8_t &m, uint8_t &d)
 static DS3231 rtc;
 
 /* ----------------------------------------------------------------------------
- * Wait before typing debug output.
+ * Wait forever until the P1 button is pressed.
  *
- * The RTC has already been set before this function.
- * This wait only helps you focus the text editor.
+ * The RTC is already set before this function.
+ * This function only controls when debug output is typed.
  * -------------------------------------------------------------------------*/
-
-static void waitBeforeDebugOutput()
+static bool waitForButtonPressed(void)
 {
-#if FIXED_DELAY_BEFORE_DEBUG_MS > 0
-    HidWriter::delay(FIXED_DELAY_BEFORE_DEBUG_MS);
-#endif
-
-#if WAIT_FOR_P1_BUTTON_TIMEOUT_MS > 0
-
     /*
      * Button is connected from P1 to VCC.
      * Use INPUT and disable pull-up.
@@ -225,9 +213,7 @@ static void waitBeforeDebugOutput()
     pinMode(BUTTON_PIN, INPUT);
     digitalWrite(BUTTON_PIN, LOW);
 
-    uint16_t maxLoops = WAIT_FOR_P1_BUTTON_TIMEOUT_MS / 10;
-
-    for (uint16_t i = 0; i < maxLoops; i++)
+    while (true)
     {
         if (digitalRead(BUTTON_PIN) == BUTTON_PRESSED)
         {
@@ -246,16 +232,15 @@ static void waitBeforeDebugOutput()
             }
 
             if (stable >= 4)
-                break;
+            {
+                /* Small settle/focus delay. */
+                HidWriter::delay(DELAY_AFTER_BUTTON_PRESS_MS);
+                return true;
+            }
         }
 
         HidWriter::delay(10);
     }
-
-    /* Small settle delay. */
-    HidWriter::delay(200);
-
-#endif
 }
 
 void setup()
@@ -297,7 +282,6 @@ void setup()
 
     /* 
      * Initialize I2C and clear the DS3231 oscillator stop flag.
-     * This replaces the old TinyWireM.begin() and ds3231Prepare() calls.
      */
     rtc.begin();
     prepOk = true;
@@ -373,19 +357,27 @@ void setup()
     }
 
     /*
-     * RTC has already been set above.
-     * Now wait for button/focus before typing debug output.
+     * Initialize USB-HID keyboard.
+     * Nothing is typed yet.
+     *
+     * If you do not want the keyboard to appear before button press,
+     * move HidWriter::init() after waitForButtonPressed().
      */
-    waitBeforeDebugOutput();
-
     HidWriter::init();
 
-    DBG_PGM("SET_RTC\n");
-    DBG_PGM("BTN=P1->VCC\n");
+    /*
+     * Wait until the user presses P1.
+     * No debug output is typed before this point.
+     */
+    waitForButtonPressed();
+
+    /* All debug output lines start with '#' */
+    DBG_PGM("# SET_RTC\n");
+    DBG_PGM("# BTN=P1->VCC\n");
 
     if (!parseOk)
     {
-        DBG_PGM("ERR PARSE\n");
+        DBG_PGM("# ERR PARSE\n");
         HidWriter::delay(500);
 
         while (true)
@@ -394,58 +386,58 @@ void setup()
         }
     }
 
-    HidWriter::printDateTime(PSTR("C="), compileYear, compileMonth, compileDay,
+    HidWriter::printDateTime(PSTR("# C="), compileYear, compileMonth, compileDay,
                                 compileHour, compileMinute, compileSecond);
     HidWriter::delay(100);
 
-    DBG_PGM("TZ=");
+    DBG_PGM("# TZ=");
     HidWriter::printNum((int32_t)(TIMEZONE_OFFSET_MINUTES));
     HidWriter::printChar('\n');
 
-    DBG_PGM("EX=");
+    DBG_PGM("# EX=");
     HidWriter::printNum(EXTRA_SECONDS);
     HidWriter::printChar('\n');
 
-    HidWriter::printDateTime(PSTR("U="), year, month, day, hour, minute, second);
+    HidWriter::printDateTime(PSTR("# U="), year, month, day, hour, minute, second);
     HidWriter::delay(100);
 
-    DBG_PGM("PREP=");
+    DBG_PGM("# PREP=");
     HidWriter::printNum(prepOk ? 1 : 0);
     HidWriter::printChar('\n');
 
 #if ACTUALLY_WRITE_TIME
-    DBG_PGM("WRITE=");
+    DBG_PGM("# WRITE=");
     HidWriter::printStr(writeOk ? "OK" : "ERR");
     HidWriter::printChar('\n');
 #else
-    DBG_PGM("WRITE=SKIP\n");
+    DBG_PGM("# WRITE=SKIP\n");
 #endif
 
 #if VERIFY_READBACK
     if (error == 2)
     {
-        DBG_PGM("READ=SKIP\n");
+        DBG_PGM("# READ=SKIP\n");
     }
     else
     {
-        DBG_PGM("READ=");
+        DBG_PGM("# READ=");
         HidWriter::printStr(readOk ? "OK" : "ERR");
         HidWriter::printChar('\n');
 
         if (readOk)
         {
-            HidWriter::printDateTime(PSTR("R="), readYear, readMonth, readDay,
+            HidWriter::printDateTime(PSTR("# R="), readYear, readMonth, readDay,
                                         readHour, readMinute, readSecond);
             HidWriter::delay(100);
         }
     }
 #else
-    DBG_PGM("READ=SKIP\n");
+    DBG_PGM("# READ=SKIP\n");
 #endif
 
     if (error != 0)
     {
-        DBG_PGM("FAIL=");
+        DBG_PGM("# FAIL=");
         HidWriter::printNum(error);
         HidWriter::printChar('\n');
 
@@ -457,7 +449,7 @@ void setup()
         }
     }
 
-    DBG_PGM("DONE\n");
+    DBG_PGM("# DONE\n");
 
     HidWriter::delay(2000);
 }

@@ -6,6 +6,7 @@
 
 #include "ds3231.h"
 #include <TinyWireM.h>
+#include <avr/pgmspace.h>
 
 #define DS3231_ADDR 0x68
 
@@ -101,11 +102,13 @@ uint32_t DS3231::dateTimeToUnix(uint16_t year, uint8_t month, uint8_t day,
         days += isLeapYear(y) ? 366 : 365;
     }
     
-    static const uint16_t daysBeforeMonth[] = {
+    /* Resides in Flash (PROGMEM): a 12-entry uint16_t table would otherwise
+     * cost 24 bytes of the ATtiny85's 512-byte SRAM permanently. */
+    static const uint16_t daysBeforeMonth[] PROGMEM = {
         0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
     };
-    
-    days += daysBeforeMonth[month - 1];
+
+    days += pgm_read_word(&daysBeforeMonth[month - 1]);
     if (month > 2 && isLeapYear(year)) {
         days += 1;
     }
