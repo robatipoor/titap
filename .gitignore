@@ -1,1 +1,1 @@
-Nothing should be ignored since the changes only include source files (.py) and a markdown file (.md).
+Nothing needs to be added to .gitignore since the changes only include Python source files (.py), markdown files (.md), and a configuration file (.ini), which are all source/config files that should not be ignored.

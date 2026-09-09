@@ -102,16 +102,16 @@ Then just run:
 pio run -e firmware -t upload
 ```
 
-#### Option C: Manual Script (Traditional)
+#### Option C: Manual Script
 
 Run the script directly to generate `lib/Secret/secret.h`:
 
 ```bash
 # A bare Base32 secret:
-python3 decode_secret.py "JBSWY3DPEHPK3PXP"
+python3 generate_secret.py "JBSWY3DPEHPK3PXP"
 
 # Or a whole otpauth:// URL (only secret= is used):
-python3 decode_secret.py "otpauth://totp/Example:you?secret=JBSWY3DPEHPK3PXP&issuer=Example"
+python3 generate_secret.py "otpauth://totp/Example:you?secret=JBSWY3DPEHPK3PXP&issuer=Example"
 ```
 
 The script validates the Base32 alphabet (with typo hints for `0/O`, `1/I`),
@@ -191,7 +191,7 @@ In `src/main.cpp`:
 | `SEND_ENTER_AFTER`       | `1`                  | 1 = press Enter after code; 0 = don't   |
 
 The secret is **not** a `#define` here anymore — set it once via
-`decode_secret.py` (Step 2), which writes `lib/Secret/secret.h`.
+`generate_secret.py` (Step 2), which writes `lib/Secret/secret.h`.
 
 In `src/set_rtc/main.cpp` (one-time seeding):
 
@@ -209,7 +209,8 @@ In `src/set_rtc/main.cpp` (one-time seeding):
 ```
 titap/
 ├── platformio.ini          ← Build configuration (3 environments)
-├── decode_secret.py        ← Generates lib/Secret/secret.h from your secret
+├── generate_secret.py      ← Generates lib/Secret/secret.h from your secret
+├── generate_secret_prebuild.py ← PlatformIO hook for auto-generation before build
 ├── src/
 │   ├── main.cpp            ← Main firmware: button → RTC → TOTP → type
 │   └── set_rtc/

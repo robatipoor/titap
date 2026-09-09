@@ -2,6 +2,9 @@
 """
 PlatformIO extra script to generate lib/Secret/secret.h before build.
 
+This script imports generate_secret.py and runs it automatically during
+the PlatformIO build process.
+
 Usage (choose one):
     1. Set environment variable:
        export TOTP_SECRET="JBSWY3DPEHPK3PXP"
@@ -22,9 +25,9 @@ import os
 import sys
 from pathlib import Path
 
-# Import the decode_secret module logic
+# Import the generate_secret module logic
 sys.path.insert(0, str(Path(__file__).parent))
-from decode_secret import extract_secret, generate_secret_header
+from generate_secret import extract_secret, generate_secret_header
 
 
 def before_build(env):
@@ -37,14 +40,14 @@ def before_build(env):
         secret = env.GetProjectOption("custom_totp_secret", None)
 
     if not secret:
-        print("[pre_build_secret.py] Warning: TOTP_SECRET not set.")
-        print("[pre_build_secret.py] Skipping secret.h generation.")
-        print("[pre_build_secret.py] Set it with one of:")
-        print("[pre_build_secret.py]   - export TOTP_SECRET='<your_secret_or_url>'")
-        print("[pre_build_secret.py]   - Add 'custom_totp_secret = <secret>' to [env:firmware] in platformio.ini")
+        print("[generate_secret.py] Warning: TOTP_SECRET not set.")
+        print("[generate_secret.py] Skipping secret.h generation.")
+        print("[generate_secret.py] Set it with one of:")
+        print("[generate_secret.py]   - export TOTP_SECRET='<your_secret_or_url>'")
+        print("[generate_secret.py]   - Add 'custom_totp_secret = <secret>' to [env:firmware] in platformio.ini")
         return
 
-    print(f"[pre_build_secret.py] Generating secret.h...")
+    print(f"[generate_secret.py] Generating secret.h...")
     
     # Extract secret if it's a URL
     try:
@@ -52,7 +55,7 @@ def before_build(env):
         if not generate_secret_header(clean_secret):
             raise SystemExit("Failed to generate secret.h")
     except Exception as e:
-        print(f"[pre_build_secret.py] Error: {e}", file=sys.stderr)
+        print(f"[generate_secret.py] Error: {e}", file=sys.stderr)
         raise
 
 
