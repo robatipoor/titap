@@ -17,35 +17,39 @@
 #include "totp.h"
 #include "sha1.h"
 
-uint32_t TOTP::compute(const uint8_t *secret, uint8_t secretLen, uint32_t unixTime) {
+uint32_t TOTP::compute(const uint8_t *secret, uint8_t secretLen, uint32_t unixTime)
+{
     uint32_t t = unixTime / 30;
 
-    /* 8-byte big-endian counter. */
-    uint8_t counter[8];
-    for (int8_t i = 7; i >= 0; i--) {
+    /* Static: keep the 8+20 bytes off the stack — see sha1.cpp SRAM notes. */
+    static uint8_t counter[8];
+    for (int8_t i = 7; i >= 0; i--)
+    {
         counter[i] = (uint8_t)(t & 0xFF);
         t >>= 8;
     }
 
-    uint8_t mac[SHA1_HASH_SIZE];
+    static uint8_t mac[SHA1_HASH_SIZE];
     hmac_sha1(secret, secretLen, counter, 8, mac);
 
     /* Dynamic truncation per RFC 4226 §5.3. */
-    uint8_t  offset = mac[SHA1_HASH_SIZE - 1] & 0x0F;
-    uint32_t binary = ((uint32_t)(mac[offset]     & 0x7F) << 24) |
+    uint8_t offset = mac[SHA1_HASH_SIZE - 1] & 0x0F;
+    uint32_t binary = ((uint32_t)(mac[offset] & 0x7F) << 24) |
                       ((uint32_t)(mac[offset + 1] & 0xFF) << 16) |
-                      ((uint32_t)(mac[offset + 2] & 0xFF) <<  8) |
+                      ((uint32_t)(mac[offset + 2] & 0xFF) << 8) |
                       ((uint32_t)(mac[offset + 3] & 0xFF));
 
     return binary % 1000000UL;
 }
 
-void TOTP::format(uint32_t code, char *out) {
+void TOTP::format(uint32_t code, char *out)
+{
     /* Manual zero-padded decimal formatting — printf is too heavy for
      * ATtiny85 and we want exactly 6 digits. */
-    for (int8_t i = 5; i >= 0; i--) {
+    for (int8_t i = 5; i >= 0; i--)
+    {
         out[i] = '0' + (char)(code % 10);
-        code  /= 10;
+        code /= 10;
     }
     out[6] = '\0';
 }

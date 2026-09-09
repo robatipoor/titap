@@ -1,4 +1,4 @@
-# DigiSpark ATtiny85 — TOTP Hardware Token (DS3231 + USB HID)
+# titap — DigiSpark ATtiny85 TOTP Hardware Token (DS3231 + USB HID)
 
 A complete, production-grade **PlatformIO** firmware that turns a $2 DigiSpark
 (ATtiny85) into a TOTP token:
@@ -18,8 +18,9 @@ No drivers, no app, no Bluetooth — works on any OS that accepts USB keyboards.
 2. [Software Setup](#software-setup)
 3. [Usage](#usage)
 4. [Project Layout](#project-layout)
-5. [Memory Budget](#memory-budget-attiny85-8-kb-flash-512-b-sram)
-6. [Limitations & Next Steps](#limitations--next-steps)
+5. [Testing](#testing)
+6. [Memory Budget](#memory-budget-attiny85-8-kb-flash-512-b-sram)
+7. [Limitations & Next Steps](#limitations--next-steps)
 
 ---
 
@@ -33,38 +34,36 @@ No drivers, no app, no Bluetooth — works on any OS that accepts USB keyboards.
 | DS3231 RTC module             | Tiny RTC I²C breakouts work; SQW pin unused.   |
 | CR2032 cell (for DS3231)      | Keeps time when USB unplugged.                 |
 | Tactile push-button (SPST-NO) | Any momentary switch.                          |
-| 10 kΩ resistor (optional)     | External pull-up if P5 is unreliable.          |
+| 10 kΩ resistor (optional)     | External pull-down for noise immunity.         |
 
 ### Wiring
 
 ```
-   DigiSpark          DS3231 module        Button
-   ──────────         ──────────────       ──────
-   P0  ─────────────── SDA
-   P2  ─────────────── SCL
-   5V  ─────────────── VCC
-   GND ─────────────── GND ────────────────┐
-   P5  ────────────────────────────────────┘  (button to GND)
-   P1  → on-board LED (no wiring)
+┌───────────┐                       ┌───────────────┐
+│           │ P0 ────────────────── │ SDA           │
+│           │                       │               │
+│           │ P2 ────────────────── │ SCL           │
+│   MCU     │                       │      DS3231   │
+│           │ 5V ────────────────── │ VCC           │
+│ Digispark │                       │               │
+│ Attiny85  │ GND ───────────────── │ GND           │
+│           │                       └───────────────┘
+│           │
+│           │ 5V ─────────────────────────────────── VCC (Button)
+│           │
+│           │ P1 ─────────┬───────────────────────── OUT (Button)
+│           │             │
+│           │             └──[ 10kΩ ]─────────────── GND
+└───────────┘
 ```
 
-> **About pin P5.** P5 is the ATtiny85's `RESET` line. Most DigiSpark boards
-> ship with the `RSTDISBL` fuse already cleared so P5 works as a digital
-> input. If your board resets when the button is pressed, either:
-> - Move the button to a different pin (and update `PIN_BUTTON` in `src/main.cpp`), or
-> - Burn the high fuse to `0x5F` with `avrdude` (disables reset permanently —
->   you then need a high-voltage programmer to reflash).
-
-### ATtiny85 Pin Map
-
-```
-                ┌─────┐
-        P5 (A0) ─┤1   8├─ VCC
-   USB- D4 (P4) ─┤2   7├─ P2 (SCL) ── DS3231
-   USB+ D3 (P3) ─┤3   6├─ P1 (LED)
-           GND  ─┤4   5├─ P0 (SDA) ── DS3231
-                └─────┘
-```
+> **About P1 and the on-board LED.** The DigiSpark has only six pins:
+> P0/P2 = I²C, P3/P4 = USB, P5 = RESET, leaving **P1** as the only usable
+> GPIO. The button takes P1 and is wired active-HIGH (button → 5V), so the
+> on-board LED cannot be used: this firmware has **no status blinking at
+> all** — all feedback is typed as text over USB HID (see *Usage*).
+> If you ever need a second GPIO, burn the `RSTDISBL` fuse so P5 becomes a
+> plain GPIO and move the button there (`PIN_BUTTON` in `src/main.cpp`).
 
 ---
 
@@ -76,88 +75,186 @@ No drivers, no app, no Bluetooth — works on any OS that accepts USB keyboards.
 pip install platformio
 ```
 
-### 2. Set Your TOTP Secret
+### 2. Set Your TOTP Secret (once)
 
-Edit `src/main.cpp`:
+The firmware has **no Base32 decoder**: the key is compiled in as pre-decoded
+raw bytes. `decode_secret.py` is the single place that turns your
+human-readable secret into those bytes (so a mis-typed secret can never
+silently ship) — and the PlatformIO build runs it for you automatically
+**before every compile**. So you only provide the secret **once**:
 
-```cpp
-#define TOTP_SECRET_BASE32   "JBSWY3DPEHPK3PXP"
+```bash
+# Recommended — .env file (persists; every build reads it, no per-shell export)
+cp .env.example .env
+# then paste your value into .env:
+#   TITAP_TOTP_SECRET="otpauth://totp/Example:you?secret=JBSWY3DPEHPK3PXP&issuer=Example"
+
+# Alternative — environment variable (an exported var overrides .env)
+export TITAP_TOTP_SECRET="JBSWY3DPEHPK3PXP"
 ```
 
-To get the Base32 secret from an `otpauth://` QR code, paste the QR image
-into <https://stefansundin.github.io/qrgen/> and copy the `secret=...` value.
+A bare Base32 secret or a whole `otpauth://` URL both work (only `secret=` is
+used). From now on, just build — every `pio run` regenerates
+`lib/Secret/secret.h` (a `TOTP_SECRET_RAW[]` byte array plus `TOTP_SECRET_LEN`)
+before the compiler needs it, validating the Base32 alphabet (with typo hints
+for `0/O`, `1/I`) and round-trip re-encoding the bytes. An invalid secret
+**aborts the build** — it can never silently ship to hardware.
 
-> **Security note.** The secret is compiled into the firmware. Anyone with
-> physical access to the DigiSpark can read it back. Treat the device as
-> sensitive as a hardware security key — don't lend it, don't lose it.
+Resolution order: `$TITAP_TOTP_SECRET` env var → `.env`. There is **no
+built-in default**: with nothing configured, the build prints a warning and
+generates no header, so the firmware cannot compile until you set your key.
+(`pio test` still runs with zero config — the `test` env compiles its own
+built-in test vector internally.)
+
+> **Security note.** The key is compiled into the firmware. Anyone with
+> physical access to the DigiSpark can read it back, so treat the device like
+> a hardware security key — don't lend it, don't lose it. Never commit your
+> `.env`. Because there is no fallback secret, the firmware can only ever be
+> built with a key you explicitly configured.
 
 ### 3. Seed the DS3231 with UTC Time (One-Time)
 
 ```bash
-# 1. Edit src_set_rtc/main.cpp and set TIMEZONE_OFFSET_HOURS for your location.
-#    e.g. Tehran = 3.5, London = 0, New York (winter) = -5
+# 1. Edit src/set_rtc/main.cpp and set TIMEZONE_OFFSET_MINUTES to your
+#    build machine's UTC offset in whole minutes.
+#    e.g. Tehran = 3*60+30, London = 0, New York (winter) = -(5*60)
 # 2. Flash the RTC setter:
-pio run -e set_rtc -t upload
+pio run -e seed-rtc -t upload
 ```
 
 When prompted by micronucleus, **plug the DigiSpark into USB within 5 seconds**.
 
-LED behavior:
-- **solid ON** → success, DS3231 is now seeded with UTC time.
-- **fast-blink** → I²C error, check wiring.
+The RTC is set immediately at boot. USB initializes next, then the sketch
+**waits for a press of the P1 button** before typing its report — so focus a
+blank text editor whenever you're ready, then press the button. Every report
+line starts with `#`:
+
+- `# WRITE=OK` + `# READ=OK` + `# DONE` → success, DS3231 now keeps UTC time.
+- `# FAIL=2` → DS3231 write failed (check wiring); `# FAIL=3` → read-back
+  failed; `# FAIL=1` → internal compile-timestamp parse error (should never
+  happen).
 
 ### 4. Flash the Main Firmware
 
 ```bash
-pio run -e digispark-tiny -t upload
+pio run -e firmware -t upload
 # plug in when prompted
 ```
 
-The LED will blink twice on boot → device is ready.
+There is no ready signal — after ~3 s of USB enumeration the device sits
+silent until you press the button or an error occurs.
 
 ---
 
 ## Usage
 
-1. Plug the DigiSpark into any USB port.
-2. Wait for the **2 blinks** (ready signal).
-3. Focus a TOTP input field (web page, terminal, app).
-4. Press the button.
-5. The 6-digit code is typed, followed by Enter.
+1. Plug the DigiSpark into any USB port and wait ~3 seconds.
+2. Focus a TOTP input field (web page, terminal, app).
+3. Press and release the button.
+4. The 6-digit code is typed, followed by Enter.
 
-### LED Status Cheat-Sheet
+### Typed-Message Cheat-Sheet
 
-| Pattern                       | Meaning                                |
-|-------------------------------|----------------------------------------|
-| 2 short blinks at boot        | Ready                                  |
-| LED solid ON (brief)          | Typing the code now                    |
-| 3 long blinks                 | DS3231 not responding — check wiring   |
-| Continuous fast blinking      | Base32 secret is invalid               |
+All feedback is typed over USB HID into whatever field has focus:
 
-### Tunable Options (in `src/main.cpp`)
+| Message typed | Meaning                                        |
+|---------------|------------------------------------------------|
+| `123456` + Enter | Success — the current TOTP code.            |
+| `ERR_RTC` | DS3231 not responding or never seeded — check I²C wiring / re-run the `seed-rtc` env. |
 
-| Define                 | Default            | Effect                                |
-|------------------------|--------------------|---------------------------------------|
-| `TOTP_SECRET_BASE32`   | `"JBSWY3DPEHPK3PXP"` | Your TOTP secret                    |
-| `PIN_BUTTON`           | `5`                | Button input pin                      |
-| `PIN_LED`              | `1`                | Status LED pin                        |
-| `DEBOUNCE_MS`          | `50`               | Button debounce window                |
-| `POST_TYPE_COOLDOWN`   | `1500`             | Anti-double-trigger delay after type  |
-| `SEND_ENTER_AFTER`     | `1`                | 1 = press Enter after code; 0 = don't |
+### Tunable Options
+
+In `src/main.cpp`:
+
+| Define                   | Default              | Effect                                  |
+|--------------------------|----------------------|-----------------------------------------|
+| `PIN_BUTTON`             | `1`                  | Button input pin (P1, active-HIGH)      |
+| `DEBOUNCE_MS`            | `50`                 | Button debounce window                  |
+| `POST_TYPE_COOLDOWN_MS`  | `1500`               | Anti-double-trigger delay after typing  |
+| `SEND_ENTER_AFTER`       | `1`                  | 1 = press Enter after code; 0 = don't   |
+
+The secret is **not** a `#define` here anymore — set it once in `.env` or as
+`$TITAP_TOTP_SECRET` (Step 2); the pre-build hook writes `lib/Secret/secret.h`.
+
+In `src/set_rtc/main.cpp` (one-time seeding):
+
+| Define                        | Default        | Effect                                   |
+|-------------------------------|----------------|------------------------------------------|
+| `TIMEZONE_OFFSET_MINUTES`     | `3*60+30`      | Build machine's UTC offset in minutes    |
+| `EXTRA_SECONDS`               | `0`            | Compensation for slow compile→upload time|
+| `ACTUALLY_WRITE_TIME`         | `1`            | 0 = read-only test run                   |
+| `VERIFY_READBACK`             | `1`            | Read the time back and report it         |
+
+---
+
+## Project Layout
+
+```
+titap/
+├── platformio.ini          ← Build configuration (3 environments)
+├── decode_secret.py        ← Decode/header logic — PlatformIO pre-build hook
+├── .env.example            ← Template for your gitignored .env
+├── src/
+│   ├── main.cpp            ← Main firmware: button → RTC → TOTP → type
+│   └── set_rtc/
+│       └── main.cpp        ← One-time helper: seeds the DS3231 with UTC time
+├── lib/                    ← Self-contained libraries (one folder each)
+│   ├── DS3231/             ← I²C driver for the clock chip
+│   ├── HidWriter/          ← Shared USB-HID text printer (wraps DigiKeyboard)
+│   ├── Secret/             ← Your key bytes as PROGMEM — generated each build
+│   ├── SHA1/               ← SHA-1 + HMAC-SHA1 from scratch
+│   └── TOTP/               ← RFC 6238 one-time-password math
+└── test/
+    ├── test_secret/        ← Unity: hashes the embedded secret (public vector)
+    ├── test_totp/          ← Unity unit tests (host-side)
+    └── test_vector/        ← Standalone RFC 6238 conformance check
+```
+
+---
+
+## Testing
+
+The crypto is pure C++ with no Arduino dependencies and runs on your desktop:
+
+```bash
+pio test -e test
+```
+
+Three suites run:
+
+- **`test_totp`** — Unity unit tests against RFC 6238 Appendix B / RFC 4226
+  Appendix D vectors.
+- **`test_secret`** — hashes the *actual* embedded key bytes from
+  `lib/Secret/secret.h` against reference codes, so a botched re-generation of
+  the header fails here on the host before anything is flashed. The `test` env
+  always compiles its built-in **test vector** (it ignores
+  `.env`/`$TITAP_TOTP_SECRET`), so `pio test` needs zero configuration and
+  these reference codes never break — this suite guards the decode/generation
+  pipeline itself, not the identity of your personal account secret.
+- **`test_vector`** — a standalone RFC 6238 conformance check.
+
+Tests are compiled with the host toolchain only — they are never linked into
+the firmware binary.
+
 ---
 
 ## Memory Budget (ATtiny85: 8 KB Flash, 512 B SRAM)
 
-| Region | Usage          | Notes                                              |
-|--------|----------------|----------------------------------------------------|
-| Flash  | ~5–6 KB        | USB stack + DigiKeyboard dominate. Fits comfortably.|
-| SRAM   | ~33 B static   | Decoded secret + state.                            |
-| SRAM   | ~180 B stack   | Peak during HMAC-SHA1 (sliding-window SHA-1).      |
-| SRAM   | ~300 B free    | USB scratch + DigiKeyboard buffers.                |
+Measured with PlatformIO's size checker (`pio run`):
 
-The SHA-1 implementation uses the 16-word sliding-window optimisation
-(64 B vs the textbook 320 B schedule) specifically to fit the 512 B SRAM
-budget.
+| Region | Firmware env | Seed-RTC env | Notes                                     |
+|--------|--------------|--------------|-------------------------------------------|
+| Flash  | 5938 / 6650 B (89%) | 5676 / 6650 B (85%) | USB stack + DigiKeyboard dominate.        |
+| Static RAM (.data+.bss) | 395 / 512 B (77%) | 230 / 512 B (45%) | Secret, buffers, USB descriptors. |
+
+Only ~117 B of SRAM remain for the stack at runtime, which is why the code:
+
+- stores strings and the secret in Flash (`PROGMEM`),
+- keeps SHA-1/HMAC work buffers as statics instead of stack arrays,
+- uses the 16-word sliding-window SHA-1 schedule (64 B vs the textbook
+  320 B),
+- disables interrupts during HMAC computation so the USB ISR can't clash
+  with peak stack usage.
 
 ---
 
@@ -169,7 +266,8 @@ budget.
 - **No challenge/response.** This is a one-way token, not FIDO/U2F.
 - **UTC only.** The DS3231 must be set to UTC. There is no on-device TZ
   awareness — if you set local time, TOTP will be wrong.
-- **P5 caveat.** See the note in *Wiring* above.
+- **No status LED.** P1 is shared between the button and the onboard LED;
+  feedback is typed text only (see *Typed-Message Cheat-Sheet*).
 - **32-bit time_t.** Overflows in 2106. Not a real concern for this device.
 
 ---

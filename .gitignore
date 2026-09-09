@@ -4,3 +4,8 @@
 *.elf
 *.hex
 *.map
+
+# Secret / build-time generated state
+.env
+lib/Secret/secret.h
+__pycache__/
