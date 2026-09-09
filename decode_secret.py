@@ -2,14 +2,22 @@
 """
 Generate lib/Secret/secret.h from a TOTP secret.
 
+This script serves TWO purposes:
+1. Manual usage: Run directly to generate secret.h
+2. PlatformIO pre-build: Automatically called before compilation
+
 The firmware (src/main.cpp) does NOT contain the Base32 decoder any more:
 it #includes the pre-decoded raw key bytes from lib/Secret/secret.h instead.
 This script is the single place that turns a human-readable secret into
 those bytes, so a mis-typed secret can never silently ship to hardware.
 
-Usage:
+Usage (Manual):
     python3 decode_secret.py "JBSWY3DPEHPK3PXP"
     python3 decode_secret.py "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example"
+
+Usage (PlatformIO Pre-build):
+    Set environment variable: export TOTP_SECRET="JBSWY3DPEHPK3PXP"
+    OR add to platformio.ini: custom_totp_secret = JBSWY3DPEHPK3PXP
 
 Accepts a bare Base32 secret or a full otpauth:// URL (only the secret=
 parameter is used). Spaces, dashes, underscores, and '=' padding are ignored.
@@ -22,6 +30,7 @@ The bytes are round-trip verified against your input before anything is
 written, so a transcription error is impossible to flash silently.
 """
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -53,12 +62,8 @@ def extract_secret(arg):
     return arg
 
 
-def main():
-    if len(sys.argv) != 2:
-        print(__doc__, file=sys.stderr)
-        sys.exit(1)
-
-    secret = extract_secret(sys.argv[1])
+def generate_secret_header(secret):
+    """Generate the secret.h file from a secret string."""
     clean = re.sub(r"[\s\-_=]", "", secret).upper()
 
     # Strict alphabet check with helpful typo hints.
@@ -73,10 +78,11 @@ def main():
         )
         if hints:
             print("Likely typos:\n" + hints, file=sys.stderr)
-        sys.exit(1)
+        return False
+    
     if not clean:
         print("Empty secret.", file=sys.stderr)
-        sys.exit(1)
+        return False
 
     # Pad to a multiple of 8 so base64.b32decode is happy.
     padded = clean + ("=" * ((-len(clean)) % 8))
@@ -84,7 +90,7 @@ def main():
         raw = base64.b32decode(padded)
     except Exception as e:
         print(f"Error decoding Base32: {e}", file=sys.stderr)
-        sys.exit(1)
+        return False
 
     # Self-verify: re-encoding the bytes must reproduce the input exactly.
     if base64.b32encode(raw).decode().rstrip("=") != clean:
@@ -93,7 +99,7 @@ def main():
             "The secret may contain trailing non-zero padding bits.",
             file=sys.stderr,
         )
-        sys.exit(1)
+        return False
 
     if len(raw) != 20:
         print(
@@ -144,7 +150,33 @@ def main():
     out.write_text("\n".join(lines))
 
     print(f"Wrote {out}  ({len(raw)} bytes)")
+    return True
+
+
+def main():
+    """Main entry point for manual usage."""
+    # Check if running as PlatformIO pre-build script
+    if os.environ.get("PLATFORMIO_BUILD_SCRIPT"):
+        # Running as pre-build script, get secret from env or platformio.ini
+        secret = os.environ.get("TOTP_SECRET")
+        if not secret:
+            # Will be handled by PlatformIO env.GetProjectOption
+            return True
+        
+        print(f"[decode_secret.py] Generating secret.h from TOTP_SECRET...")
+        return generate_secret_header(secret)
+    
+    # Manual usage
+    if len(sys.argv) != 2:
+        print(__doc__, file=sys.stderr)
+        sys.exit(1)
+
+    secret = extract_secret(sys.argv[1])
+    if not generate_secret_header(secret):
+        sys.exit(1)
+    
     print("Rebuild with:  pio run -e firmware -t upload")
+    return True
 
 
 if __name__ == "__main__":

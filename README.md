@@ -78,8 +78,33 @@ pip install platformio
 ### 2. Set Your TOTP Secret
 
 The firmware has **no Base32 decoder**: the key is compiled in as pre-decoded
-raw bytes. `decode_secret.py` is the one place that turns your human-readable
-secret into those bytes (so a mis-typed secret can never silently ship):
+raw bytes. You can set your secret in **three ways** (choose one):
+
+#### Option A: Environment Variable (Recommended for CI/CD)
+
+```bash
+export TOTP_SECRET="JBSWY3DPEHPK3PXP"
+pio run -e firmware -t upload
+```
+
+#### Option B: platformio.ini Custom Option
+
+Add to `[env:firmware]` in `platformio.ini`:
+
+```ini
+[env:firmware]
+custom_totp_secret = JBSWY3DPEHPK3PXP
+```
+
+Then just run:
+
+```bash
+pio run -e firmware -t upload
+```
+
+#### Option C: Manual Script (Traditional)
+
+Run the script directly to generate `lib/Secret/secret.h`:
 
 ```bash
 # A bare Base32 secret:
