@@ -10,6 +10,10 @@ A complete, production-grade **PlatformIO** firmware that turns a $2 DigiSpark
 
 No drivers, no app, no Bluetooth — works on any OS that accepts USB keyboards.
 
+<p align="center">
+  <img src="titab.png" alt="titap — DigiSpark ATtiny85 TOTP hardware token" width="380">
+</p>
+
 ---
 
 ## Table of Contents
@@ -78,8 +82,8 @@ pip install platformio
 ### 2. Set Your TOTP Secret (once)
 
 The firmware has **no Base32 decoder**: the key is compiled in as pre-decoded
-raw bytes. `decode_secret.py` is the single place that turns your
-human-readable secret into those bytes (so a mis-typed secret can never
+raw bytes. `scripts/generate_secret_header.py` is the single place that turns
+your human-readable secret into those bytes (so a mis-typed secret can never
 silently ship) — and the PlatformIO build runs it for you automatically
 **before every compile**. So you only provide the secret **once**:
 
@@ -97,14 +101,18 @@ A bare Base32 secret or a whole `otpauth://` URL both work (only `secret=` is
 used). From now on, just build — every `pio run` regenerates
 `lib/Secret/secret.h` (a `TOTP_SECRET_RAW[]` byte array plus `TOTP_SECRET_LEN`)
 before the compiler needs it, validating the Base32 alphabet (with typo hints
-for `0/O`, `1/I`) and round-trip re-encoding the bytes. An invalid secret
-**aborts the build** — it can never silently ship to hardware.
+for `0/O`, `1/I`), round-trip re-encoding the bytes, and rejecting keys longer
+than 64 bytes (the firmware HMAC block size). An invalid secret **aborts the
+build** — it can never silently ship to hardware.
 
 Resolution order: `$TITAP_TOTP_SECRET` env var → `.env`. There is **no
 built-in default**: with nothing configured, the build prints a warning and
 generates no header, so the firmware cannot compile until you set your key.
 (`pio test` still runs with zero config — the `test` env compiles its own
-built-in test vector internally.)
+built-in test vector internally. Note it rewrites the gitignored
+`lib/Secret/secret.h` to that public vector; the next `pio run -e firmware`
+regenerates the header from your configured secret before compiling, so a
+test run never leaves your key on disk or in flash.)
 
 > **Security note.** The key is compiled into the firmware. Anyone with
 > physical access to the DigiSpark can read it back, so treat the device like
@@ -192,7 +200,10 @@ In `src/set_rtc/main.cpp` (one-time seeding):
 ```
 titap/
 ├── platformio.ini          ← Build configuration (3 environments)
-├── decode_secret.py        ← Decode/header logic — PlatformIO pre-build hook
+├── scripts/
+│   ├── generate_secret_header.py  ← Base32 secret → lib/Secret/secret.h (pre-build hook)
+│   └── secret_key.py              ← Generate a random Base32 secret
+├── titab.png               ← Device image (README header photo)
 ├── .env.example            ← Template for your gitignored .env
 ├── src/
 │   ├── main.cpp            ← Main firmware: button → RTC → TOTP → type
@@ -220,7 +231,7 @@ The crypto is pure C++ with no Arduino dependencies and runs on your desktop:
 pio test -e test
 ```
 
-Three suites run:
+`pio test` runs these Unity suites:
 
 - **`test_totp`** — Unity unit tests against RFC 6238 Appendix B / RFC 4226
   Appendix D vectors.
@@ -231,7 +242,11 @@ Three suites run:
   `.env`/`$TITAP_TOTP_SECRET`), so `pio test` needs zero configuration and
   these reference codes never break — this suite guards the decode/generation
   pipeline itself, not the identity of your personal account secret.
-- **`test_vector`** — a standalone RFC 6238 conformance check.
+
+`test_vector` is a *third* check but not a Unity suite: it has its own
+`main()` and no Unity runner, so `pio test` skips it. Compile and run it
+directly whenever you change the crypto (the one-line command is at the top of
+`test/test_vector/vector_test.cpp` and in `DEVELOPER_GUIDE.md` §8.2).
 
 Tests are compiled with the host toolchain only — they are never linked into
 the firmware binary.

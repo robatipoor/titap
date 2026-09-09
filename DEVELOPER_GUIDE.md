@@ -48,7 +48,9 @@ The three hardest ideas behind it:
 ```
 titap/
 ├── platformio.ini          ← Build configuration (3 "environments")
-├── decode_secret.py        ← Decode/header logic — PlatformIO pre-build hook
+├── scripts/
+│   ├── generate_secret_header.py   ← Base32 secret → lib/Secret/secret.h (pre-build hook)
+│   └── secret_key.py               ← Generate a random Base32 secret
 ├── .env.example            ← Template for your gitignored .env
 ├── src/
 │   ├── main.cpp            ← Main firmware: button → RTC → TOTP → type
@@ -68,7 +70,7 @@ titap/
 
 | File | Role in one sentence |
 |------|----------------------|
-| `decode_secret.py` | The one place a human-readable secret becomes raw bytes. Validates Base32, renders the header. Runs as the PlatformIO `pre:` hook (env var → `.env`, no built-in fallback for firmware; the `test` env uses its own internal vector). |
+| `scripts/generate_secret_header.py` | The one place a human-readable secret becomes raw bytes. Validates Base32, renders the header. Runs as the PlatformIO `pre:` hook (env var → `.env`, no built-in fallback for firmware; the `test` env uses its own internal vector). |
 | `src/main.cpp` | The app. Reads time, computes code, types it. |
 | `src/set_rtc/main.cpp` | A separate "installer" sketch that writes UTC time to the DS3231 once. |
 | `lib/Secret` | Your key as a `TOTP_SECRET_RAW[]` byte array (PROGMEM on AVR). Generated each build — never hand-edited, never committed. |
@@ -97,7 +99,7 @@ Read this in order — it's the whole app's skeleton:
    TOTP_SECRET_LEN)` copies the raw key bytes from Flash (PROGMEM in
    `lib/Secret/secret.h`) into a RAM buffer sized from the same header.
    There is **no runtime decode and no `ERR_SECRET` path** — a malformed
-   secret can't exist on the device, because `decode_secret.py` already
+   secret can't exist on the device, because `generate_secret_header.py` already
    validated it when it generated the header.
 4. **Start I²C + DS3231.** Not fatal at boot if the chip is missing — you
    might plug it in later; the error is reported per-button-press.
@@ -149,12 +151,12 @@ the textbook Arduino debounce — remember it, you'll see it everywhere.
 
 There is **no Base32 decoder in the firmware**. Your secret is given to you as
 a **Base32** string (that's what the QR code's `secret=` value is), but turning
-it into raw bytes happens on your desktop in `decode_secret.py` — and the
+it into raw bytes happens on your desktop in `generate_secret_header.py` — and the
 PlatformIO build runs it for you, **before every compile**, by registering the
-same file as a pre-build hook (`extra_scripts = pre:decode_secret.py`):
+same file as a pre-build hook (`extra_scripts = pre:scripts/generate_secret_header.py`):
 
 ```
-"JBSWY3DPEHPK3PXP"  ── decode_secret.py (invoked by the pre-build hook) ──▶  lib/Secret/secret.h
+"JBSWY3DPEHPK3PXP"  ── generate_secret_header.py (invoked by the pre-build hook) ──▶  lib/Secret/secret.h
 ```
 
 The hook resolves the secret (highest precedence first) — **per env**:
@@ -167,7 +169,7 @@ The hook resolves the secret (highest precedence first) — **per env**:
    a public key must never silently end up flashed to a device.
 
 The `test` env is different: it is deliberately **always** pinned to a built-in
-test vector (`TEST_VECTOR_SECRET` in `decode_secret.py`) and never reads
+test vector (`TEST_VECTOR_SECRET` in `generate_secret_header.py`) and never reads
 `.env`/`$TITAP_TOTP_SECRET`, so `test_secret`'s hard-coded reference codes
 never break and `pio test` needs zero configuration.
 
@@ -182,9 +184,13 @@ static const uint8_t TOTP_SECRET_RAW[] TOTP_SECRET_PROGMEM = { 0xCE, 0x1A, ... }
 itself defines: it expands to `PROGMEM` on AVR and to nothing on the host
 (see the "dual-safe" note below).
 
-- `decode_secret.py` strips spaces/dashes/underscores/`=` padding, accepts
-  lowercase, and rejects characters outside the Base32 alphabet with typo
-  hints (`0→O`, `1→I`, `8→B/H`, `l→I`).
+- `generate_secret_header.py` strips spaces/dashes/underscores/`=` padding,
+  accepts lowercase, and rejects characters outside the Base32 alphabet with
+  typo hints (`0→O`, `1→I`, `8→B/H`). (A lowercase `l` is simply upper-cased
+  to the valid letter `L` — it can't be told apart from an intended `L`.)
+- Secrets that decode to more than **64 bytes** are rejected: `hmac_sha1`
+  (sha1.cpp) only supports keys up to one SHA-1 block and would silently
+  truncate a longer one.
 - It round-trip re-encodes the decoded bytes against your input before
   writing anything, so a transcription error can't be flashed silently. An
   invalid configured secret **aborts the build** (there is no fallback to
@@ -395,7 +401,7 @@ firmware**, so the DigiSpark flash binary is unaffected by them.
 pio test -e test
 ```
 
-Three suites run:
+`pio test` runs these Unity suites:
 
 - `test_totp` — Unity tests for `TOTP::compute` (RFC 6238 Appendix B vectors,
   RFC 4226 Appendix D counter-0 vector, 30-second window edges, single-byte /
@@ -403,12 +409,15 @@ Three suites run:
 - `test_secret` — hashes the *actual* embedded bytes from
   `lib/Secret/secret.h` (via `TOTP_SECRET_RAW`/`TOTP_SECRET_LEN`) against
   reference codes computed independently. It's the guard on the
-  `decode_secret.py` → `secret.h` workflow: a mis-typed secret or a botched
+  `generate_secret_header.py` → `secret.h` workflow: a mis-typed secret or a botched
   header regeneration fails here on the host, before anything is flashed.
   Because the `test` env is pinned to the built-in test vector, these
   reference codes stay valid no matter what your `.env` holds.
-- `test_vector` — standalone RFC 6238 conformance check for HMAC-SHA1 + TOTP
-  (has its own `main()`, so it also compiles standalone).
+
+`test_vector` is a third check but it is **not** a Unity suite: it has its own
+`main()`, so `pio test` skips it (the two suites above are what actually
+run). Compile and run it directly with the command below whenever you change
+the crypto.
 
 For a quick single-file check without PlatformIO:
 
