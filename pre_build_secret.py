@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""
+PlatformIO extra script to generate lib/Secret/secret.h before build.
+
+Usage (choose one):
+    1. Set environment variable:
+       export TOTP_SECRET="JBSWY3DPEHPK3PXP"
+       or: export TOTP_SECRET="otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP"
+    
+    2. Add custom option in platformio.ini under [env:firmware]:
+       [env:firmware]
+       custom_totp_secret = JBSWY3DPEHPK3PXP
+       or: custom_totp_secret = otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP
+
+The script checks for the secret in this order:
+    1. Environment variable TOTP_SECRET
+    2. Custom option custom_totp_secret in platformio.ini
+    3. If not found, skips generation (assumes secret.h already exists)
+"""
+
+import os
+import sys
+from pathlib import Path
+
+# Import the decode_secret module logic
+sys.path.insert(0, str(Path(__file__).parent))
+from decode_secret import main as decode_main
+
+def before_build(env):
+    """PlatformIO callback executed before building."""
+    # Check for TOTP_SECRET in environment first
+    secret = os.environ.get("TOTP_SECRET")
+    
+    # If not in env, check custom option from platformio.ini
+    if not secret:
+        secret = env.GetProjectOption("custom_totp_secret", None)
+    
+    if not secret:
+        print("[pre_build_secret.py] Warning: TOTP_SECRET not set.")
+        print("[pre_build_secret.py] Skipping secret.h generation.")
+        print("[pre_build_secret.py] Set it with one of:")
+        print("[pre_build_secret.py]   - export TOTP_SECRET='<your_secret_or_url>'")
+        print("[pre_build_secret.py]   - Add 'custom_totp_secret = <secret>' to [env:firmware] in platformio.ini")
+        return
+    
+    print(f"[pre_build_secret.py] Generating secret.h from TOTP_SECRET...")
+    
+    # Temporarily set sys.argv to trick decode_secret.main() into using our secret
+    old_argv = sys.argv[:]
+    try:
+        sys.argv = ["decode_secret.py", secret]
+        decode_main()
+    except SystemExit as e:
+        if e.code != 0:
+            raise
+    finally:
+        sys.argv = old_argv
+
+# This code runs when PlatformIO loads the script during build.
+# The Import() function and env object are provided by PlatformIO's SCons environment.
+# When run standalone (not via pio), this block is skipped.
+try:
+    Import("env")  # noqa: F821 - Import is provided by PlatformIO/SCons
+    env.AddPreAction("buildprog", before_build)
+except NameError:
+    # Running standalone, not via PlatformIO - nothing to register
+    pass
