@@ -62,8 +62,6 @@
 
 /* -------------------------------- Globals -------------------------------- */
 
-static DS3231 rtc;  /* UTC clock source */
-
 /* RAM working copy of the key, sized from the header so buffer and key can
  * never desync. HMAC reads the key as ordinary memory, so the canonical
  * copy in secret.h (Flash) must be copied here once at boot. */
@@ -113,7 +111,11 @@ void setup()
 
     memcpy_P(g_secret, TOTP_SECRET_RAW, TOTP_SECRET_LEN);
 
-    rtc.begin();  /* Not fatal if the chip is absent; reported per press. */
+    /* Read-only: starts I2C and snapshots the chip's oscillator-stop flag.
+     * Both "no chip on the bus" and "never seeded / dead backup cell" then
+     * surface as getUnixTime() == 0 on the next press, i.e. ERR_RTC — so a
+     * missing or untrusted RTC is never fatal here, just reported. */
+    DS3231::begin();
 }
 
 /* ---------------------------------- Loop --------------------------------- */
@@ -135,7 +137,7 @@ void loop()
         HidWriter::delay(5);
     }
 
-    uint32_t unixTime = rtc.getUnixTime();
+    uint32_t unixTime = DS3231::getUnixTime();
 
     if (unixTime == 0)
     {

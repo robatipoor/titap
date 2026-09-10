@@ -6,17 +6,19 @@
  *   - 30-second time step
  *   - 6-digit code
  *
- * If you need 8 digits or SHA-256, extend this class — the current
+ * If you need 8 digits or SHA-256, extend this namespace — the current
  * API surface intentionally stays small for the ATtiny85 target.
+ *
+ * A namespace, not a class: both functions are stateless, so there is no
+ * object to hold.
  */
 #ifndef TOTP_H
 #define TOTP_H
 
 #include <stdint.h>
 
-class TOTP
+namespace TOTP
 {
-public:
     /*
      * Compute a 6-digit TOTP code.
      *
@@ -26,7 +28,7 @@ public:
      *
      * Returns the 6-digit code as a uint32_t (range 0..999999).
      */
-    static uint32_t compute(const uint8_t *secret, uint8_t secretLen, uint32_t unixTime);
+    uint32_t compute(const uint8_t *secret, uint8_t secretLen, uint32_t unixTime);
 
     /*
      * Format a 6-digit code as a NUL-terminated ASCII string with
@@ -34,7 +36,7 @@ public:
      *
      * `out` must point to at least 7 bytes of writable storage.
      */
-    static void format(uint32_t code, char *out);
-};
+    void format(uint32_t code, char *out);
+}
 
 #endif /* TOTP_H */

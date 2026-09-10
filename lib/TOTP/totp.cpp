@@ -17,7 +17,10 @@
 #include "totp.h"
 #include "sha1.h"
 
-uint32_t TOTP::compute(const uint8_t *secret, uint8_t secretLen, uint32_t unixTime)
+namespace TOTP
+{
+
+uint32_t compute(const uint8_t *secret, uint8_t secretLen, uint32_t unixTime)
 {
     uint32_t t = unixTime / 30;
 
@@ -42,7 +45,7 @@ uint32_t TOTP::compute(const uint8_t *secret, uint8_t secretLen, uint32_t unixTi
     return binary % 1000000UL;
 }
 
-void TOTP::format(uint32_t code, char *out)
+void format(uint32_t code, char *out)
 {
     /* Manual zero-padded decimal formatting — printf is too heavy for
      * ATtiny85 and we want exactly 6 digits. */
@@ -53,3 +56,5 @@ void TOTP::format(uint32_t code, char *out)
     }
     out[6] = '\0';
 }
+
+} // namespace TOTP

@@ -124,7 +124,7 @@ Read this in order — it's the whole app's skeleton:
    bounce.
 3. **Wait for release.** The code fires on *press-and-release*, so holding
    the button doesn't spam codes.
-4. **Read time:** `rtc.getUnixTime()`. `0` means "RTC broken or unseeded" →
+4. **Read time:** `DS3231::getUnixTime()`. `0` means "RTC broken or unseeded" →
    type `ERR_RTC`, pause, give up until the next press.
 5. **Compute:** with interrupts disabled, `TOTP::compute(secret, len, unixTime)`
    → `TOTP::format()` into a global 7-byte buffer.
@@ -218,10 +218,22 @@ Key functions:
 
 | Function | What it does |
 |----------|--------------|
-| `begin()` | Starts the I²C bus (P0 = SDA, P2 = SCL) and clears the oscillator-stopped flag (status register 0x0F) so the clock reads as valid. |
+| `begin()` | Starts the I²C bus (P0 = SDA, P2 = SCL) and snapshots the status register; returns `false` if the chip doesn't ACK. **Read-only on purpose** — it never writes a register. |
 | `getTime()` | Reads 7 BCD registers over I²C (sec, min, hr, dow, day, mon, yr). Returns `false` if the chip doesn't ACK. |
-| `getUnixTime()` | Calls `getTime()`, sanity-checks the fields (month 1–12, day 1–31, h<24, m<59, s<59), then converts calendar → Unix seconds. Returns `0` on I²C failure **or** garbage data — both mean "not usable". |
+| `getUnixTime()` | Calls `getTime()`, sanity-checks the fields (month 1–12, day 1–31, h<24, m<59, s<59), then converts calendar → Unix seconds. Returns `0` when the RTC is unusable: I²C failure, garbage data, **or** OSF set. Callers can read `0` as "no time" without second-guessing it. |
 | `setTime()` | Writes UTC to the chip in one burst starting at the seconds register. Returns `true` only if the bus ACKs. |
+| `commitTime()` | *Seeder only.* Declares a freshly written time real: clears EOSC (keep running from the backup cell when VCC is removed) and clears OSF. Both are read-modify-writes, so the alarm and 32 kHz bits survive. Call it **only after** `setTime()` has returned `true` — and never after a write that failed. |
+
+**Why OSF is the firmware's business but not its to-do list.** The chip sets OSF
+whenever its oscillator has stopped — i.e. the time is not trustworthy. That is
+the only dependable "never seeded" signal here: an unseeded DS3231 often reads
+back as a well-formed `2000-01-01 00:00:00`, which passes every field check in
+`getTime()` and would otherwise yield a confident TOTP for the year 2000. So
+`begin()` only *reads* OSF and `getUnixTime()` reports `0` while it is set, which
+the firmware types as `ERR_RTC`. Clearing OSF is a statement that the stored time
+is real, which only the time-setter is in a position to make — and only after a
+successful `setTime()`. Clearing it in `begin()`, as an earlier version did, meant
+a failed seed still looked like a good clock.
 
 The Unix conversion starts from a fixed constant (10957 days from
 1970-01-01 to 2000-01-01), walks each year adding 365/366 days
@@ -331,8 +343,19 @@ Measured with `pio run`'s size checker:
 
 | Resource | Budget | Firmware env | Seed-RTC env | Consequence |
 |----------|--------|--------------|--------------|-------------|
-| Flash    | 6650 B | 5938 B (89%) | 5676 B       | Almost no room — every addition is a real decision. |
-| Static SRAM (.data+.bss) | 512 B | 395 B (77%) | 230 B | ~117 B left for stack + ISR frames on the main app. |
+| Flash    | 6650 B | 6060 B (91%) | 6030 B (91%) | Almost no room — every addition is a real decision. |
+| Static SRAM (.data+.bss) | 512 B | 397 B (78%) | 230 B (45%) | ~115 B left for stack + ISR frames on the main app. |
+
+> Sizes move in steps that don't track the edit that caused them. Making
+> `begin()` read-only (§5.2) *removed* I²C writes yet grew the firmware by
+> ~100 B and the seeder by ~650 B: with `-flto`, that change flipped inlining
+> and `.constprop` clone decisions across the whole image, so the same driver
+> code ended up emitted differently. The same lever works backwards: passing
+> `RtcDateTime` by reference instead of six scalars *shrank* the seeder by
+> 430 B, because the AVR ABI spills the 5th+ arguments of a seven-parameter
+> call to the stack. If you need bytes back, reach for algorithm-level cuts
+> (or `-fno-lto`), not micro-tweaks — `always_inline` on the I²C helpers made
+> it *worse* here, by 16 B.
 
 Because of this, the code does things that look odd to a desktop developer:
 
@@ -369,15 +392,15 @@ match what gets typed:
 | Typed message | Source | Meaning |
 |---------------|--------|---------|
 | `<6 digits>` + Enter | main app | Success — the current TOTP code. |
-| `ERR_RTC` (once per button press) | main app `loop()` | DS3231 didn't answer or returned garbage → see §8.3. |
+| `ERR_RTC` (once per button press) | main app `loop()` | DS3231 didn't answer, returned garbage, or reports a stopped oscillator (never seeded / dead backup cell) → see §8.3. |
 | `# SET_RTC`, `# BTN=P1->VCC` | seed-rtc banner | Report start; expected wiring reminder. |
 | `# ERR PARSE` | seed-rtc | `__DATE__`/`__TIME__` couldn't be parsed (should never happen). |
 | `# C=<local>` / `# U=<UTC>` | seed-rtc | Compile timestamp and its UTC conversion. |
 | `# TZ=210` / `# EX=0` | seed-rtc | The offset minutes and extra seconds applied. |
-| `# PREP=1` | seed-rtc | I²C + DS3231 prepared OK. |
+| `# PREP=1` | seed-rtc | DS3231 answered on I²C (`0` = no chip on the bus). |
 | `# WRITE=OK` / `# WRITE=ERR` | seed-rtc | Register write ACKed or not. |
 | `# READ=OK` + `# R=<time>` / `# READ=ERR` | seed-rtc | Read-back verification result. |
-| `# FAIL=1/2/3` | seed-rtc | 1 = parse error, 2 = write failed, 3 = read-back failed. |
+| `# FAIL=1/2/3/4` | seed-rtc | 1 = parse error, 2 = write failed, 3 = read-back failed, 4 = RTC did not respond on I²C. |
 | `# DONE` | seed-rtc | Everything OK. |
 
 Note the seed-rtc flow: the RTC is written *immediately at boot*; the sketch
@@ -432,12 +455,15 @@ Expected results must match *exactly* — that's the proof the crypto is right.)
 
 ### 8.3 Hardware-level checks (when the device types `ERR_RTC`)
 
-`ERR_RTC` means *the chip didn't answer on I²C* (or returned nonsense).
-Things to check:
+`ERR_RTC` means *the chip didn't answer on I²C*, *returned nonsense*, or *is
+holding a time it cannot vouch for* (its Oscillator Stop Flag is set — see
+§5.2). Things to check:
 
 1. **Wiring** — SDA→P0, SCL→P2, VCC→5V, GND→GND. Swap no lines.
 2. **Pull-ups** — many DS3231 breakouts need 4.7 kΩ on SDA/SCL to VCC.
-3. **Battery** — a dead CR2032 can make the chip not start its oscillator.
+3. **Battery** — a dead CR2032 can make the chip not start its oscillator. The
+   chip then keeps OSF set, so the firmware reports `ERR_RTC` rather than
+   typing codes derived from a stale date: fit a fresh cell and re-seed.
 4. **Address** — the driver hardcodes `0x68` as `DS3231_ADDR`
    (`lib/DS3231/ds3231.cpp`). Some modules ship with an address jumper; if
    you moved it, update the constant.

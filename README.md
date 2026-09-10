@@ -69,7 +69,7 @@ pio run -e seed-rtc -t upload
 Plug the DigiSpark into USB within 5 s when micronucleus asks. The RTC is set
 at boot; open a blank text editor first, since the sketch types its report
 after you press the button. Success looks like `# WRITE=OK`, `# READ=OK`,
-`# DONE`; `# FAIL=1/2/3` means parse / write / read-back error.
+`# DONE`; `# FAIL=1/2/3/4` means parse / write / read-back / RTC-not-responding.
 
 ### 3. Set your TOTP secret (once)
 
