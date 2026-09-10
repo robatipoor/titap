@@ -2,26 +2,28 @@
 
 #include <string.h>
 #include <stdlib.h>
+#include <avr/pgmspace.h>
 
 bool isAsciiDigit(char character)
 {
     return character >= '0' && character <= '9';
 }
 
+/* Flash-resident days-per-month table — saves 12 bytes SRAM. */
+static const uint8_t s_daysPerMonth[] PROGMEM = {
+    31, 28, 31, 30, 31, 30,
+    31, 31, 30, 31, 30, 31
+};
+
 uint8_t getDaysInMonth(uint16_t year, uint8_t month)
 {
-    static const uint8_t daysPerMonth[12] = {
-        31, 28, 31, 30, 31, 30,
-        31, 31, 30, 31, 30, 31
-    };
-
     if (month < 1 || month > 12)
         return 0;
 
     if (month == 2 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0))
         return 29;
 
-    return daysPerMonth[month - 1];
+    return pgm_read_byte(&s_daysPerMonth[month - 1]);
 }
 
 void goToPreviousDay(RtcDateTime &dateTime)
@@ -66,13 +68,14 @@ void goToNextDay(RtcDateTime &dateTime)
     }
 }
 
+/* Flash-resident month name abbreviations — saves ~36 bytes SRAM. */
+static const char* const s_monthNames[] PROGMEM = {
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+};
+
 bool parseCalendarDate(const char *dateText, RtcDateTime &dateTime)
 {
-    static const char * const monthNames[12] = {
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-    };
-
     if (dateText == 0 || strlen(dateText) < 11 || strchr(dateText, '?') != 0)
         return false;
 
@@ -87,7 +90,18 @@ bool parseCalendarDate(const char *dateText, RtcDateTime &dateTime)
 
     for (uint8_t monthIndex = 0; monthIndex < 12; monthIndex++)
     {
-        if (strcmp(monthText, monthNames[monthIndex]) == 0)
+        /* Read month name from flash and compare in RAM. */
+        const char* name = s_monthNames[monthIndex];
+        uint8_t match = 1;
+        for (uint8_t j = 0; j < 3; j++)
+        {
+            if (monthText[j] != pgm_read_byte(name + j))
+            {
+                match = 0;
+                break;
+            }
+        }
+        if (match)
         {
             dateTime.month = monthIndex + 1;
             break;

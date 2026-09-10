@@ -1,11 +1,29 @@
-.pio/
-.vscode/
-*.bin
-*.elf
-*.hex
-*.map
+# Compiled and build artifacts
+*.o
+*.obj
+*.a
+*.so
+*.dll
+*.exe
+*.out
 
-# Secret / build-time generated state
+# Dependencies
+lib/*/build/
+lib/*/dist/
+*.a
+*.so
+*.dylib
+
+# Logs and temp files
+*.log
+*.tmp
+*.swp
+
+# Editors
+.vscode/
+.idea/
+
+# Environment
 .env
-lib/Secret/secret.h
-__pycache__/
+.env.local
+*.env.*

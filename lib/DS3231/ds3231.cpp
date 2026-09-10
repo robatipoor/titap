@@ -63,15 +63,18 @@ namespace
         return true;
     }
 
+    /* Flash-resident days-per-month table — saves 12 bytes SRAM.
+     * February handled inline to avoid table lookup for leap-year check. */
+    static const uint8_t s_days_in_month[] PROGMEM = {
+        31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+
     uint8_t last_day_of_month(uint16_t year, uint8_t month)
     {
-        static const uint8_t days_in_month[] PROGMEM = {
-            31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
         if (month == 2U)
         {
             return is_leap_year(year) ? 29U : 28U;
         }
-        return pgm_read_byte(&days_in_month[month - 1U]);
+        return pgm_read_byte(&s_days_in_month[month - 1U]);
     }
 
     bool is_valid_date_time(const RtcDateTime &dateTime)
@@ -87,11 +90,12 @@ namespace
         return true;
     }
 
+    /* Flash-resident cumulative days table — saves 24 bytes SRAM. */
+    static const uint16_t s_days_before_month[] PROGMEM = {
+        0U, 31U, 59U, 90U, 120U, 151U, 181U, 212U, 243U, 273U, 304U, 334U};
+
     uint32_t days_since_2000(uint16_t year, uint8_t month, uint8_t day)
     {
-        static const uint16_t days_before_month[] PROGMEM = {
-            0U, 31U, 59U, 90U, 120U, 151U, 181U, 212U, 243U, 273U, 304U, 334U};
-
         // Days contributed by full years after 2000
         uint32_t days = (uint32_t)(year - 2000U) * 365UL;
 
@@ -101,7 +105,7 @@ namespace
             days += (uint32_t)((year - 2001U) / 4U) + 1UL;
         }
 
-        days += pgm_read_word(&days_before_month[month - 1U]);
+        days += pgm_read_word(&s_days_before_month[month - 1U]);
 
         if (month > 2U && is_leap_year(year))
         {
