@@ -50,7 +50,7 @@ titap/
 ├── platformio.ini          ← Build configuration (3 "environments")
 ├── scripts/
 │   ├── generate_secret_header.py   ← Base32 secret → lib/Secret/secret.h (pre-build hook)
-│   └── secret_key.py               ← Generate a random Base32 secret
+│   └── generate_random_secret.py   ← Generate a random Base32 secret
 ├── .env.example            ← Template for your gitignored .env
 ├── src/
 │   ├── main.cpp            ← Main firmware: button → RTC → TOTP → type
@@ -63,7 +63,7 @@ titap/
 │   ├── SHA1/               ← sha1.cpp/h    — SHA-1 + HMAC-SHA1 from scratch
 │   └── TOTP/               ← totp.cpp/h    — RFC 6238 one-time-password math
 └── test/
-    ├── test_secret/        ← Unity: hashes the embedded secret (public vector)
+    ├── test_secret/        ← Unity: hashes the embedded secret (built-in vector)
     ├── test_totp/          ← Unity unit tests for TOTP::compute (host-side)
     └── test_vector/        ← Standalone RFC 6238 conformance check
 ```

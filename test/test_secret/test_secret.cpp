@@ -15,9 +15,11 @@
 
 #include <cstring>
 
-/* Reference codes for TOTP_SECRET_RAW, generated independently (Python):
- *   secret = bytes.fromhex("<the 16 bytes above>"); step 30 s; HMAC-SHA1;
- *   dynamic truncation; mod 10^6.
+/* Reference codes for TOTP_SECRET_RAW, computed independently (Python) from
+ * TEST_VECTOR_SECRET in scripts/generate_secret_header.py — the test env's
+ * fixed key — then frozen here: step 30 s, HMAC-SHA1, dynamic truncation,
+ * mod 10^6. If that key ever changes, recompute this table; the two are
+ * coupled by design, so a wrong key fails the test instead of passing it.
  */
 static void test_embedded_secret_rfc_codes(void)
 {
@@ -28,13 +30,13 @@ static void test_embedded_secret_rfc_codes(void)
         uint32_t time;
         uint32_t code;
     } cases[] = {
-        {0, 223911},
-        {29, 223911}, /* same window as t=0 */
-        {30, 251335}, /* next window */
-        {59, 251335},
-        {1234567890, 311380},
-        {2000000000, 823832},
-        {4294967295u, 632382}, /* uint32_t max */
+        {0, 985311},
+        {29, 985311}, /* same window as t=0 */
+        {30, 564694}, /* next window */
+        {59, 564694},
+        {1234567890, 122201},
+        {2000000000, 262868},
+        {4294967295u, 448801}, /* uint32_t max */
     };
     for (const auto &c : cases)
         TEST_ASSERT_EQUAL_UINT32_MESSAGE(

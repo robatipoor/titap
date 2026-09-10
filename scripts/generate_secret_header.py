@@ -46,11 +46,16 @@ import sys
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-# The fixed key the [env:test] suite compiles. It is a well-known public test
-# vector (decodes to the exact 16 bytes test_secret.cpp's reference codes
-# were computed against). It is an INTERNAL TEST VECTOR only — the firmware
-# env never falls back to it, so it can never end up flashed to a device.
-TEST_VECTOR_SECRET = "4HMR4P5UYOXYFMOAMPTVLRW4XM"
+# The fixed key the [env:test] suite compiles. It is a RANDOM 16-byte key,
+# generated once with scripts/generate_random_secret.py — deliberately not a
+# published RFC 6238 sample, so it cannot be mistaken for (or collide with) a
+# real account's secret. It is an INTERNAL TEST VECTOR only: the firmware env
+# never falls back to it, so it can never end up flashed to a device.
+#
+# test/test_secret/test_secret.cpp asserts the reference TOTP codes computed
+# for these exact bytes, so NEVER change this value without regenerating that
+# file's `cases[]` table (see its header comment for how).
+TEST_VECTOR_SECRET = "V7UJSGMIQX2BXZFJXCOGFSCDMY"
 
 # Environment-variable / .env key the build hook reads.
 ENV_KEY = "TITAP_TOTP_SECRET"
@@ -328,20 +333,9 @@ def generate_hook(env):
             f"vector ({len(raw)} bytes) -> {rel}\n")
 
 
-def _under_scons():
-    """True when loaded by the SConscript machinery (which injects Import)."""
-    return callable(globals().get("Import"))
-
-
-# The SConscript loader runs this file with Import() injected and no __file__.
-if _under_scons():
-    Import("env")  # noqa: F821 — injected by SCons; binds module-global env
-    generate_hook(env)  # noqa: F821
-elif __name__ == "__main__":
-    # The old standalone CLI was intentionally removed — header generation is
-    # automatic. Point anyone who still runs it by hand at the build flow.
-    sys.stderr.write(
-        "generate_secret_header.py is a PlatformIO pre-build hook and no longer has a "
-        f"standalone CLI. Configure {ENV_KEY} once (cp .env.example .env) and "
-        "run `pio run -e firmware` — the header is generated automatically.\n")
-    sys.exit(1)
+# PlatformIO runs this file through SCons (extra_scripts = pre:...), which
+# execs it with Import() injected and no __file__ — hence $PROJECT_DIR above.
+# It is never imported as a module, so run it by hand and you get a NameError:
+# header generation only ever happens as part of a build.
+Import("env")  # noqa: F821 — injected by SCons; binds the module-global env
+generate_hook(env)  # noqa: F821
