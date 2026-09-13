@@ -1,0 +1,11 @@
+.pio/
+.vscode/
+*.bin
+*.elf
+*.hex
+*.map
+
+# Secret / build-time generated state
+.env
+lib/secret/secret.h
+__pycache__/
