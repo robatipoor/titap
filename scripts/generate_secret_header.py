@@ -18,11 +18,10 @@ How the secret is resolved (highest precedence first), per env:
 
   [env:firmware]  1. $TITAP_TOTP_SECRET  environment variable
                   2. TITAP_TOTP_SECRET=  in the gitignored project .env
-                  3. (nothing)           -> warning, NO header generated.
+                  3. (nothing)           -> abort build, remove any stale header.
      The firmware env has NO built-in default key: if you never configure a
-     secret, the hook warns to stderr and ensures no stale header is lying
-     around, so the firmware cannot compile or flash until a real secret
-     exists. An invalid configured secret aborts the build (env.Exit(1)).
+     secret, the hook aborts the build and removes any stale header, so
+     the firmware cannot compile or flash until a real secret exists. An invalid configured secret aborts the build (env.Exit(1)).
 
   [env:test]      Always a fixed built-in test vector (ignores .env and the
      env var). test/test_secret/test_secret.cpp asserts reference TOTP codes
@@ -282,7 +281,7 @@ def generate_hook(env):
     rel = out.relative_to(project_dir)
 
     if secret is None:
-        # No secret configured (firmware env). Warn and generate nothing; if a
+        # No secret configured (firmware env). Abort and generate nothing; if a
         # stale header exists — e.g. the test env left its public vector here,
         # or a removed .env left an old key — delete it so this build cannot
         # silently compile a key the user did not configure right now.
@@ -297,6 +296,9 @@ def generate_hook(env):
             f"    cp .env.example .env\n"
             f"    # edit .env: {ENV_KEY}=\"<your Base32 secret or otpauth URL>\"\n"
             f"    pio run -e firmware -t upload\n")
+        # Abort the build itself, even if removing a stale header failed or
+        # a previously compiled firmware image is available.
+        env.Exit(1)
         return
 
     try:

@@ -110,8 +110,8 @@ Read this in order — it's the whole app's skeleton:
 
 > ⚠️ `lib/secret/secret.h` is a **generated, gitignored** build artifact. The
 > firmware env has **no fallback secret**: with nothing configured the pre-build
-> hook prints a warning and generates no header (removing any stale one), so the
-> firmware simply cannot compile until you set your own account's secret in
+> hook aborts the build and removes any stale header, so the
+> firmware cannot compile until you set your own account's secret in
 > `.env` or `$TITAP_TOTP_SECRET` (see README §2). The `test` env is unaffected —
 > it always compiles its own built-in test vector.
 
@@ -167,8 +167,8 @@ The hook resolves the secret (highest precedence first) — **per env**:
 
 1. `$TITAP_TOTP_SECRET` environment variable,
 2. `TITAP_TOTP_SECRET=` in the gitignored project `.env`,
-3. *(firmware only)* nothing → the hook warns to stderr and generates **no**
-   header (deleting any stale one), so the firmware cannot compile/flash until
+3. *(firmware only)* nothing → the hook aborts the build and removes any stale
+   header, so the firmware cannot compile/flash until
    a real secret is configured. There is deliberately **no built-in default**:
    a public key must never silently end up flashed to a device.
 
@@ -223,9 +223,9 @@ Key functions:
 
 | Function | What it does |
 |----------|--------------|
-| `ds3231_begin()` | Starts the I²C bus (P0 = SDA, P2 = SCL) and snapshots the status register; returns `false` if the chip doesn't ACK. **Read-only on purpose** — it never writes a register. |
+| `ds3231_begin()` | Starts the I²C bus (P0 = SDA, P2 = SCL) and probes the status register; returns `false` if the chip doesn't ACK. **Read-only on purpose** — it never writes a register. |
 | `ds3231_get_time()` | Reads 7 BCD registers over I²C (sec, min, hr, dow, day, mon, yr) into an `rtc_date_time_t`. Returns `false` if the chip doesn't ACK. |
-| `ds3231_get_unix_time()` | Calls `ds3231_get_time()`, sanity-checks the fields (month 1–12, day 1–31, h<24, m<59, s<59), then converts calendar → Unix seconds. Returns `0` when the RTC is unusable: I²C failure, garbage data, **or** OSF set. Callers can read `0` as "no time" without second-guessing it. |
+| `ds3231_get_unix_time()` | Rechecks OSF on each call, then calls `ds3231_get_time()` to validate BCD, the 2000–2099 calendar and clock fields before converting to Unix seconds. Returns `0` when the RTC is unusable: I²C failure, garbage data, **or** OSF set. Callers can read `0` as "no time" without second-guessing it. |
 | `ds3231_set_time()` | Writes UTC to the chip in one burst starting at the seconds register. Returns `true` only if the bus ACKs. |
 | `ds3231_commit_time()` | *Seeder only.* Declares a freshly written time real: clears EOSC (keep running from the backup cell when VCC is removed) and clears OSF. Both are read-modify-writes, so the alarm and 32 kHz bits survive. Call it **only after** `ds3231_set_time()` has returned `true` — and never after a write that failed. |
 

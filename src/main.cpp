@@ -43,8 +43,8 @@
  *     pio run -e firmware -t upload
  *
  * Do not hand-edit secret.h (it is gitignored). There is no built-in default
- * secret: with none configured the hook warns and generates no header, so
- * this firmware cannot compile until you provide your real key.
+ * secret: with none configured the hook aborts the build, so this firmware
+ * cannot compile until you provide your real key.
  */
 
 /* Button pin. Active-HIGH to 5V (P1's LED circuit breaks the internal
@@ -111,7 +111,7 @@ void setup()
 
     memcpy_P(g_totp_secret, TOTP_SECRET_RAW, TOTP_SECRET_LEN);
 
-    /* Read-only: starts I2C and snapshots the chip's oscillator-stop flag.
+    /* Read-only: starts I2C and probes the chip's status register.
      * Both "no chip on the bus" and "never seeded / dead backup cell" then
      * surface as ds3231_get_unix_time() == 0 on the next press, i.e.
      * ERR_RTC — so a missing or untrusted RTC is never fatal here, just

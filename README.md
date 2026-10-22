@@ -153,6 +153,13 @@ test vector, so no `.env` is needed — though it does overwrite the gitignored
 `test_vector` is a standalone RFC 6238 conformance binary that you compile and
 run by hand.
 
+RTC error handling and build-hook regressions run without hardware (requires
+Python 3 and `g++`):
+
+```bash
+python3 -m unittest discover -s test/host -v
+```
+
 ---
 
 ## Limitations

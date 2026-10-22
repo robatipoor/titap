@@ -9,12 +9,12 @@
  * DS3231 RTC driver (I2C, 0x68).
  *
  * Free functions, not a namespace: there is exactly one RTC on the bus, and
- * its only state — the oscillator-stop snapshot — is process-wide. The flag
+ * its only state — whether the bus has been initialized — is process-wide. The flag
  * lives as a file-static in ds3231.cpp rather than in an object, so a second
  * copy of it cannot silently diverge.
  */
 
-/* Start the I2C bus and snapshot the chip's status register.
+/* Start the I2C bus and check that the chip's status register is readable.
  *
  * Deliberately READ-ONLY: it never writes a register, so it cannot mark a
  * time as valid that was never written. Returns false if the chip does not
@@ -24,7 +24,7 @@ bool ds3231_begin(void);
 bool ds3231_set_time(const rtc_date_time_t *date_time);
 
 /* Fills the caller's struct. Returns false on I2C failure or if the chip's
- * fields are out of range. */
+ * fields are malformed or outside the supported 2000–2099 calendar. */
 bool ds3231_get_time(rtc_date_time_t *date_time);
 
 /* Unix seconds, or 0 when the RTC is unusable: missing, unreadable,

@@ -10,17 +10,10 @@
 #define DS3231_CONTROL_EOSC 0x80U
 #define DS3231_STATUS_OSF 0x80U
 
-/* The chip's Oscillator Stop Flag, snapshotted by ds3231_begin(). Set
- * means the time cannot be trusted — never seeded, or the backup cell died
- * while unplugged — and it is the only reliable such signal: a fresh
- * DS3231 reads back as a plausible 2000-01-01, which passes
- * ds3231_get_time()'s range checks. ds3231_get_unix_time() reads it
- * directly; there is no accessor, because "no usable time" (0) is the only
- * thing any caller acts on.
- *
- * Pessimistic default: assume "no valid time" until ds3231_begin() proves
- * otherwise, so a caller that forgets to call begin fails closed. */
-static bool g_oscillator_stopped = true;
+/* Set once the bus has been initialized, even if the RTC is absent at boot.
+ * Status is read for each timestamp so a reconnected RTC can recover and a
+ * newly stopped oscillator can never reuse a stale startup snapshot. */
+static bool g_bus_initialized = false;
 
 static constexpr bool is_leap_year(uint16_t y)
 {
@@ -53,8 +46,10 @@ static bool ds3231_read_register(uint8_t reg, uint8_t *value)
     if (TinyWireM.endTransmission() != 0)
         return false;
 
-    TinyWireM.requestFrom(DS3231_ADDR, (uint8_t)1);
-    if (TinyWireM.available() < 1)
+    /* TinyWireM returns an error code, not a byte count. available() alone
+     * still reports the requested length after a failed receive. */
+    if (TinyWireM.requestFrom(DS3231_ADDR, (uint8_t)1) != 0 ||
+        TinyWireM.available() < 1)
         return false;
 
     *value = TinyWireM.read();
@@ -137,22 +132,9 @@ bool ds3231_begin(void)
 {
     TinyWireM.begin();
 
-    /* Snapshot OSF (read-only — see the header). The chip sets this bit
-     * whenever its oscillator has stopped, which is the only dependable way
-     * to tell "never seeded / battery died" apart from a real time: an
-     * unseeded DS3231 often reads back as a well-formed 2000-01-01, and
-     * that would sail straight through ds3231_get_time()'s range checks. */
+    g_bus_initialized = true;
     uint8_t status = 0U;
-    if (!ds3231_read_register(DS3231_REG_STATUS, &status))
-    {
-        /* No ACK: no chip on the bus. Stay pessimistic so get_unix_time()
-         * keeps reporting "no time" rather than trusting a stale flag. */
-        g_oscillator_stopped = true;
-        return false;
-    }
-
-    g_oscillator_stopped = (status & DS3231_STATUS_OSF) != 0U;
-    return true;
+    return ds3231_read_register(DS3231_REG_STATUS, &status);
 }
 
 bool ds3231_commit_time(void)
@@ -176,7 +158,6 @@ bool ds3231_commit_time(void)
     if (!ds3231_write_register(DS3231_REG_STATUS, status & ~DS3231_STATUS_OSF))
         return false;
 
-    g_oscillator_stopped = false;
     return true;
 }
 
@@ -208,8 +189,8 @@ bool ds3231_get_time(rtc_date_time_t *date_time)
     if (TinyWireM.endTransmission() != 0)
         return false;
 
-    TinyWireM.requestFrom(DS3231_ADDR, (uint8_t)7);
-    if (TinyWireM.available() < 7)
+    if (TinyWireM.requestFrom(DS3231_ADDR, (uint8_t)7) != 0 ||
+        TinyWireM.available() < 7)
         return false;
 
     uint8_t raw[7];
@@ -218,6 +199,19 @@ bool ds3231_get_time(rtc_date_time_t *date_time)
         raw[i] = TinyWireM.read();
     }
 
+    /* The supported calendar is 2000–2099. Ignoring the century bit would
+     * turn 2100 into 2000. Reject malformed BCD before decimal conversion:
+     * e.g. 0x1A otherwise becomes a plausible 20 seconds. */
+    if (raw[5] & 0x80U)
+        return false;
+    for (uint8_t i = 0U; i < 7U; ++i)
+    {
+        if (i != 3U && (raw[i] & 0x0FU) > 9U)
+            return false;
+    }
+    if ((raw[6] & 0xF0U) > 0x90U)
+        return false;
+
     date_time->second = bcd_to_dec(raw[0] & 0x7FU);
     date_time->minute = bcd_to_dec(raw[1] & 0x7FU);
 
@@ -225,6 +219,8 @@ bool ds3231_get_time(rtc_date_time_t *date_time)
     if (raw_hour & 0x40U)
     { // 12-hour mode
         uint8_t hour_12 = bcd_to_dec(raw_hour & 0x1FU);
+        if (hour_12 < 1U || hour_12 > 12U)
+            return false;
         if (hour_12 == 12U)
             hour_12 = 0U; // 12 AM is 0 hours
         date_time->hour = hour_12 + ((raw_hour & 0x20U) ? 12U : 0U); // +12 if PM
@@ -244,10 +240,11 @@ bool ds3231_get_time(rtc_date_time_t *date_time)
 
 uint32_t ds3231_get_unix_time(void)
 {
-    /* OSF means the chip cannot vouch for its own time. Report "no time" —
-     * a TOTP derived from a bogus date is worse than no code at all, and the
-     * caller already has a way to say so ("ERR_RTC"). */
-    if (g_oscillator_stopped)
+    /* Recheck OSF on every read, including after a failed startup probe. */
+    uint8_t status = 0U;
+    if (!g_bus_initialized ||
+        !ds3231_read_register(DS3231_REG_STATUS, &status) ||
+        (status & DS3231_STATUS_OSF) != 0U)
     {
         return 0UL;
     }
